@@ -2,27 +2,44 @@
 /*
  * ProjectBoard – serveur HTTP + WebSocket (temps réel).
  * - Sert uniquement les 3 fichiers statiques du client.
- * - Identité : jeton aléatoire émis par le serveur (stocké haché), pseudo animalier généré à la 1ère connexion.
+ * - Authentification : SAML 2.0 (le serveur est un Service Provider). Sessions par cookie HttpOnly (stockées hachées).
+ *   Le mode anonyme n'existe qu'avec l'option explicite --dev-auth, limité à la boucle locale.
+ * - Identité affichée : pseudo animalier généré à la 1ère connexion (aucune donnée du SSO n'est affichée ni stockée en clair).
  * - Autorisations : seuls les membres d'un projet le voient et le modifient ; seul le propriétaire gère définition/équipe.
- * - Secrets : GIPHY_API_KEY uniquement via variable d'environnement.
+ * - Secrets : GIPHY_API_KEY et certificat IdP uniquement via variables d'environnement.
  */
 const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { WebSocketServer } = require('ws');
+const { SAML, InMemoryCacheProvider, ValidateInResponseTo } = require('@node-saml/node-saml');
 
 /* ---------- Configuration ---------- */
-const HOST = process.env.HOST || '127.0.0.1';
+const DEV_AUTH = process.argv.includes('--dev-auth');
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
-if (HOST === '0.0.0.0' || HOST === '::') {
-  console.error('HOST doit être 127.0.0.1 ou une adresse interne précise (jamais 0.0.0.0).');
-  process.exit(1);
+const fatal = (msg) => { console.error(msg); process.exit(1); };
+const isLoopback = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
+
+function resolveHost() {
+  const h = process.env.HOST || '127.0.0.1';
+  if (h !== 'auto') return h;
+  // « auto » : première adresse IPv4 non-loopback de la machine/du conteneur (jamais 0.0.0.0)
+  const nic = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal);
+  return nic ? nic.address : '';
+}
+const HOST = resolveHost();
+if (!HOST || HOST === '0.0.0.0' || HOST === '::') {
+  fatal('HOST doit être 127.0.0.1, « auto » ou une adresse interne précise (jamais 0.0.0.0).');
+}
+if (DEV_AUTH && !isLoopback(HOST)) {
+  fatal('--dev-auth (sans authentification) n’est autorisé que sur 127.0.0.1.');
 }
 
 const LIMITS = {
@@ -42,19 +59,26 @@ function log(level, msg, extra = {}) {
 }
 
 /* ---------- Persistance ---------- */
-let db = { users: {}, projects: {}, chat: [] };
-const tokenIndex = new Map(); // sha256(token) -> userId
+let db = { users: {}, projects: {}, chat: [], sessions: {} };
+const tokenIndex = new Map(); // mode --dev-auth : sha256(token) -> userId
+const subjectIndex = new Map(); // SAML : sha256(issuer|nameID) -> userId
 
 function loadDb() {
   try {
     const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
     if (raw && typeof raw === 'object') {
-      db = { users: raw.users || {}, projects: raw.projects || {}, chat: Array.isArray(raw.chat) ? raw.chat : [] };
+      db = {
+        users: raw.users || {}, projects: raw.projects || {}, chat: Array.isArray(raw.chat) ? raw.chat : [],
+        sessions: raw.sessions || {},
+      };
     }
   } catch (e) {
     if (e.code !== 'ENOENT') log('error', 'Lecture de la base impossible', { code: e.code });
   }
-  for (const u of Object.values(db.users)) tokenIndex.set(u.tokenHash, u.id);
+  for (const u of Object.values(db.users)) {
+    if (u.tokenHash) tokenIndex.set(u.tokenHash, u.id);
+    if (u.subjectHash) subjectIndex.set(u.subjectHash, u.id);
+  }
 }
 
 let saveTimer = null;
@@ -64,8 +88,15 @@ function persistNow() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     const tmp = DB_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(db), { mode: 0o600 });
-    fs.renameSync(tmp, DB_FILE);
+    const json = JSON.stringify(db);
+    try {
+      fs.writeFileSync(tmp, json, { mode: 0o600 });
+      fs.renameSync(tmp, DB_FILE);
+    } catch {
+      // Volumes objet (COS/s3fs) : renommage non atomique ou indisponible → écriture directe
+      fs.writeFileSync(DB_FILE, json, { mode: 0o600 });
+      try { fs.unlinkSync(tmp); } catch { /* absent */ }
+    }
   } catch (e) {
     log('error', 'Écriture de la base impossible', { code: e.code });
   }
@@ -265,9 +296,10 @@ function windowOk(ws, key, max, ms) {
 
 function onHello(ws, msg, ip) {
   if (ws.user) return;
-  let user = null;
+  let user = ws.authUser || null; // SAML : identité issue de la session, jamais du message client
   let token = null;
-  if (typeof msg.token === 'string' && msg.token.length <= 128) {
+  if (!user && !DEV_AUTH) return ws.close(1008);
+  if (!user && typeof msg.token === 'string' && msg.token.length <= 128) {
     const uid = tokenIndex.get(hashToken(msg.token));
     if (uid) user = getUser(uid);
   }
@@ -292,6 +324,7 @@ function onHello(ws, msg, ip) {
   ws.page = typeof msg.page === 'string' && PAGE_RE.test(msg.page) ? msg.page : 'home';
   send(ws, {
     type: 'welcome', me: publicUser(user), cid: ws.cid, created: Boolean(token), token,
+    auth: DEV_AUTH ? 'dev' : 'saml',
     users: usersList(), online: onlineList(), projects: visibleProjects(user.id),
     chat: db.chat, giphy: Boolean(process.env.GIPHY_API_KEY),
   });
@@ -436,12 +469,128 @@ async function onMessage(ws, raw, ip) {
   }
 }
 
-/* ---------- HTTP statique ---------- */
+
+/* ---------- SAML 2.0 (Service Provider) ---------- */
+const SESSION_TTL_MS = 8 * 3600e3;
+const LOGIN_TTL_S = 300;
+let PUBLIC_ORIGIN = '';
+let saml = null;
+
+if (!DEV_AUTH) {
+  const need = (k) => process.env[k] || fatal(`Variable d’environnement manquante : ${k} (ou lancez en local avec --dev-auth).`);
+  const publicUrl = new URL(need('PUBLIC_URL'));
+  if (publicUrl.protocol !== 'https:' && !isLoopback(publicUrl.hostname)) fatal('PUBLIC_URL doit être en HTTPS.');
+  const entryPoint = new URL(need('SAML_ENTRY_POINT'));
+  if (entryPoint.protocol !== 'https:' && !isLoopback(entryPoint.hostname)) fatal('SAML_ENTRY_POINT doit être en HTTPS.');
+  PUBLIC_ORIGIN = publicUrl.origin;
+  const spEntityId = need('SAML_SP_ENTITY_ID');
+  saml = new SAML({
+    entryPoint: entryPoint.href,
+    issuer: spEntityId,
+    audience: spEntityId,
+    callbackUrl: PUBLIC_ORIGIN + '/saml/acs',
+    idpCert: need('SAML_IDP_CERT').replace(/\\n/g, '\n'),
+    idpIssuer: need('SAML_IDP_ISSUER'),
+    identifierFormat: null,
+    wantAssertionsSigned: true,
+    wantAuthnResponseSigned: process.env.SAML_WANT_RESPONSE_SIGNED !== 'false',
+    validateInResponseTo: ValidateInResponseTo.always,
+    requestIdExpirationPeriodMs: LOGIN_TTL_S * 1000,
+    cacheProvider: new InMemoryCacheProvider({ keyExpirationPeriodMs: LOGIN_TTL_S * 1000 }),
+    rejectReplayedAssertions: true,
+    acceptedClockSkewMs: 30000,
+    maxAssertionAgeMs: 300000,
+    disableRequestedAuthnContext: true,
+  });
+}
+
+const SECURE_COOKIES = PUBLIC_ORIGIN.startsWith('https:');
+const SESSION_COOKIE = SECURE_COOKIES ? '__Host-pb_session' : 'pb_session';
+const LOGIN_COOKIE = SECURE_COOKIES ? '__Host-pb_login' : 'pb_login';
+
+function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+function cookie(name, value, { maxAge, sameSite }) {
+  return `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=${sameSite}${SECURE_COOKIES ? '; Secure' : ''}`;
+}
+const safeEqual = (a, b) => {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
+function createSession(userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.sessions[hashToken(token)] = { userId, exp: Date.now() + SESSION_TTL_MS };
+  persist();
+  return token;
+}
+function sessionFrom(req) {
+  const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  if (typeof token !== 'string' || token.length !== 64) return null;
+  const key = hashToken(token);
+  const s = Object.hasOwn(db.sessions, key) ? db.sessions[key] : null;
+  if (!s || s.exp < Date.now()) return null;
+  const user = getUser(s.userId);
+  return user ? { key, user, exp: s.exp } : null;
+}
+function pruneSessions() {
+  const now = Date.now();
+  let changed = false;
+  for (const [k, s] of Object.entries(db.sessions)) if (s.exp < now) { delete db.sessions[k]; changed = true; }
+  if (changed) persist();
+}
+
+function userForSubject(issuer, nameID) {
+  const subjectHash = hashToken(`${issuer}|${nameID}`);
+  const existing = subjectIndex.get(subjectHash);
+  if (existing && getUser(existing)) return getUser(existing);
+  if (Object.keys(db.users).length >= LIMITS.maxUsers) return null;
+  const { pseudo, icon } = makePseudo();
+  const user = { id: newId(), pseudo, icon, subjectHash, createdAt: new Date().toISOString() };
+  db.users[user.id] = user;
+  subjectIndex.set(subjectHash, user.id);
+  persist();
+  log('info', 'Nouvel utilisateur', { userId: user.id });
+  return user;
+}
+
+function readBody(req, max) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > max) { reject(new Error('Corps trop volumineux')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function originAllowed(origin, host) {
+  if (!origin) return false;
+  try {
+    const o = new URL(origin);
+    return o.host === host || o.origin === PUBLIC_ORIGIN || ALLOWED_ORIGINS.includes(origin);
+  } catch (e) {
+    return false;
+  }
+}
+
+/* ---------- HTTP ---------- */
 const FILES = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/index.html': ['index.html', 'text/html; charset=utf-8'],
-  '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/': ['index.html', 'text/html; charset=utf-8', true],
+  '/index.html': ['index.html', 'text/html; charset=utf-8', true],
+  '/styles.css': ['styles.css', 'text/css; charset=utf-8', false],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8', true],
 };
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://*.giphy.com; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -450,55 +599,135 @@ const SECURITY_HEADERS = {
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
 };
+if (SECURE_COOKIES) SECURITY_HEADERS['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
 
-function handler(req, res) {
-  const pathname = (req.url || '/').split('?')[0];
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { ...SECURITY_HEADERS, Allow: 'GET, HEAD' });
-    return res.end();
+function reply(res, status, body = '', headers = {}) {
+  res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
+  res.end(body);
+}
+
+const LOGGED_OUT_PAGE = '<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><title>Déconnecté</title>'
+  + '<link rel="stylesheet" href="styles.css"></head><body><main><div class="panel"><h2>Vous êtes déconnecté</h2>'
+  + '<p><a href="/login">Se reconnecter</a></p></div></main></body></html>';
+
+async function handleAcs(req, res) {
+  const failAuth = (reason) => {
+    log('warn', 'Échec de connexion SAML', { reason: String(reason).slice(0, 200) });
+    reply(res, 403, 'Authentification refusée', { 'Content-Type': 'text/plain; charset=utf-8' });
+  };
+  if (!/^application\/x-www-form-urlencoded/i.test(req.headers['content-type'] || '')) return failAuth('content-type');
+  let form;
+  try {
+    form = new URLSearchParams(await readBody(req, 256 * 1024));
+  } catch (e) {
+    return failAuth('corps invalide');
   }
+  // Anti « login CSRF » : la réponse doit revenir dans le navigateur qui a démarré la connexion.
+  const nonce = parseCookies(req.headers.cookie)[LOGIN_COOKIE];
+  const relay = form.get('RelayState');
+  const clearLogin = cookie(LOGIN_COOKIE, '', { maxAge: 0, sameSite: 'None' });
+  if (!nonce || !relay || !safeEqual(nonce, relay)) { res.setHeader('Set-Cookie', clearLogin); return failAuth('relaystate'); }
+  const response = form.get('SAMLResponse');
+  if (!response) return failAuth('réponse absente');
+  try {
+    const { profile } = await saml.validatePostResponseAsync({ SAMLResponse: response });
+    if (!profile || typeof profile.nameID !== 'string' || !profile.nameID || typeof profile.issuer !== 'string') return failAuth('profil vide');
+    const user = userForSubject(profile.issuer, profile.nameID);
+    if (!user) return failAuth('capacité utilisateurs atteinte');
+    const token = createSession(user.id);
+    pruneSessions();
+    reply(res, 302, '', {
+      Location: '/',
+      'Set-Cookie': [clearLogin, cookie(SESSION_COOKIE, token, { maxAge: SESSION_TTL_MS / 1000, sameSite: 'Lax' })],
+    });
+  } catch (e) {
+    failAuth(e && e.message);
+  }
+}
+
+async function handler(req, res) {
+  const pathname = (req.url || '/').split('?')[0];
+  const method = req.method;
+
+  if (pathname === '/healthz' && (method === 'GET' || method === 'HEAD')) return reply(res, 200, 'ok', { 'Content-Type': 'text/plain; charset=utf-8' });
+
+  if (!DEV_AUTH) {
+    if (pathname === '/login' && method === 'GET') {
+      try {
+        const nonce = crypto.randomBytes(24).toString('hex');
+        const url = await saml.getAuthorizeUrlAsync(nonce, {});
+        return reply(res, 302, '', { Location: url, 'Set-Cookie': cookie(LOGIN_COOKIE, nonce, { maxAge: LOGIN_TTL_S, sameSite: 'None' }) });
+      } catch (e) {
+        log('error', 'Préparation de la connexion SAML impossible', { name: e.name });
+        return reply(res, 500, 'Erreur', { 'Content-Type': 'text/plain; charset=utf-8' });
+      }
+    }
+    if (pathname === '/saml/acs' && method === 'POST') return handleAcs(req, res);
+    if (pathname === '/saml/metadata' && method === 'GET') {
+      return reply(res, 200, saml.generateServiceProviderMetadata(null, null), { 'Content-Type': 'application/samlmetadata+xml; charset=utf-8' });
+    }
+    if (pathname === '/logout' && method === 'POST') {
+      if (!originAllowed(req.headers.origin, req.headers.host)) return reply(res, 403);
+      const s = sessionFrom(req);
+      if (s) {
+        delete db.sessions[s.key];
+        persist();
+        for (const c of conns) if (c.sessionKey === s.key) c.close(4001, 'logout');
+      }
+      return reply(res, 204, '', { 'Set-Cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, sameSite: 'Lax' }) });
+    }
+    if (pathname === '/logged-out' && method === 'GET') return reply(res, 200, LOGGED_OUT_PAGE, { 'Content-Type': 'text/html; charset=utf-8' });
+  }
+
+  if (method !== 'GET' && method !== 'HEAD') return reply(res, 405, '', { Allow: 'GET, HEAD' });
   const entry = Object.hasOwn(FILES, pathname) ? FILES[pathname] : null;
-  if (!entry) {
-    res.writeHead(404, SECURITY_HEADERS);
-    return res.end('Not found');
+  if (!entry) return reply(res, 404, 'Not found');
+  if (!DEV_AUTH && entry[2] && !sessionFrom(req)) {
+    return pathname === '/' || pathname === '/index.html'
+      ? reply(res, 302, '', { Location: '/login' })
+      : reply(res, 401, 'Non authentifié');
   }
   fs.readFile(path.join(__dirname, entry[0]), (err, data) => {
     if (err) {
       log('error', 'Lecture statique impossible', { file: entry[0], code: err.code });
-      res.writeHead(500, SECURITY_HEADERS);
-      return res.end('Erreur');
+      return reply(res, 500, 'Erreur');
     }
-    res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': entry[1] });
-    res.end(req.method === 'HEAD' ? undefined : data);
+    reply(res, 200, method === 'HEAD' ? undefined : data, { 'Content-Type': entry[1] });
   });
 }
 
 /* ---------- Démarrage ---------- */
 loadDb();
+pruneSessions();
 const tlsOptions = process.env.TLS_CERT && process.env.TLS_KEY
   ? { cert: fs.readFileSync(process.env.TLS_CERT), key: fs.readFileSync(process.env.TLS_KEY), minVersion: 'TLSv1.2' }
   : null;
-const server = tlsOptions ? https.createServer(tlsOptions, handler) : http.createServer(handler);
+const onRequest = (req, res) => {
+  handler(req, res).catch((e) => {
+    log('error', 'Erreur HTTP', { name: e.name });
+    if (!res.headersSent) reply(res, 500, 'Erreur');
+  });
+};
+const server = tlsOptions ? https.createServer(tlsOptions, onRequest) : http.createServer(onRequest);
 server.requestTimeout = 10000;
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.wsPayload });
 
 server.on('upgrade', (req, socket, head) => {
   const pathname = (req.url || '').split('?')[0];
-  const origin = req.headers.origin;
-  let originOk = false;
-  try {
-    originOk = Boolean(origin) && (new URL(origin).host === req.headers.host || ALLOWED_ORIGINS.includes(origin));
-  } catch (e) {
-    originOk = false;
-  }
-  if (pathname !== '/ws' || !originOk || conns.size >= LIMITS.maxConnections) {
+  if (pathname !== '/ws' || !originAllowed(req.headers.origin, req.headers.host) || conns.size >= LIMITS.maxConnections) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return socket.destroy();
   }
+  const auth = DEV_AUTH ? null : sessionFrom(req);
   wss.handleUpgrade(req, socket, head, (ws) => {
+    ws.on('error', () => {});
+    if (!DEV_AUTH && !auth) { ws.close(4001, 'auth'); return; } // le client redirige alors vers /login
     ws.cid = String(nextCid++);
     ws.user = null;
+    ws.authUser = auth ? auth.user : null;
+    ws.sessionKey = auth ? auth.key : null;
+    ws.sessionExp = auth ? auth.exp : 0;
     ws.page = 'home';
     ws.tokens = 80;
     ws.lastTick = Date.now();
@@ -509,7 +738,6 @@ server.on('upgrade', (req, socket, head) => {
     const helloTimer = setTimeout(() => { if (!ws.user) ws.close(1008); }, 5000);
     ws.on('pong', () => { ws.alive = true; });
     ws.on('message', (raw) => { onMessage(ws, raw, ip); });
-    ws.on('error', () => {});
     ws.on('close', () => {
       clearTimeout(helloTimer);
       conns.delete(ws);
@@ -519,11 +747,14 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 const heartbeat = setInterval(() => {
+  const now = Date.now();
   for (const ws of conns) {
+    if (ws.sessionExp && ws.sessionExp < now) { ws.close(4001, 'expired'); continue; }
     if (!ws.alive) { ws.terminate(); continue; }
     ws.alive = false;
     ws.ping();
   }
+  pruneSessions();
 }, 30000);
 
 function shutdown() {
@@ -536,7 +767,9 @@ process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
 server.listen(PORT, HOST, () => {
-  log('info', 'Serveur démarré', { url: `${tlsOptions ? 'https' : 'http'}://${HOST}:${PORT}`, gif: Boolean(process.env.GIPHY_API_KEY) });
+  log('info', 'Serveur démarré', {
+    url: `${tlsOptions ? 'https' : 'http'}://${HOST}:${PORT}`, auth: DEV_AUTH ? 'dev (sans authentification)' : 'saml', gif: Boolean(process.env.GIPHY_API_KEY),
+  });
 });
 
 module.exports = { server, shutdown }; // utilisé par les tests

@@ -50,6 +50,7 @@
   const presenceEl = document.getElementById('presence');
   const banner = document.getElementById('conn-banner');
   const toastEl = document.getElementById('toast');
+  const logoutBtn = document.getElementById('btn-logout');
   const project = () => S.projects.find((p) => p.id === S.projectId);
   const userOf = (id) => S.users[id] || { id, pseudo: 'Inconnu', icon: '❔' };
 
@@ -75,8 +76,9 @@
       try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m && typeof m.type === 'string') onServer(m);
     });
-    ws.addEventListener('close', () => {
+    ws.addEventListener('close', (ev) => {
       S.connected = false;
+      if (ev.code === 4001) { window.location.assign('/login'); return; } // session absente ou expirée
       banner.hidden = false;
       clearCursors();
       retry += 1;
@@ -96,6 +98,7 @@
         S.projects = m.projects;
         S.chat = m.chat;
         S.giphy = m.giphy;
+        logoutBtn.hidden = m.auth !== 'saml';
         S.connected = true;
         banner.hidden = true;
         if (m.created) toast(`Bienvenue ! Votre pseudo : ${m.me.icon} ${m.me.pseudo}`);
@@ -783,6 +786,10 @@
     render();
   }
 
+  logoutBtn.addEventListener('click', () => {
+    fetch('/logout', { method: 'POST', credentials: 'same-origin' })
+      .finally(() => { window.location.assign('/logged-out'); });
+  });
   document.getElementById('btn-home').addEventListener('click', () => go('home'));
   document.getElementById('btn-new').addEventListener('click', () => { if (S.me) openWizard(); });
   connect();

@@ -11,8 +11,15 @@ const WebSocket = require('ws');
 const PORT = 3917;
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-test-'));
 
-const srv = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir }, stdio: 'ignore' });
+const srv = spawn(process.execPath, ['server.js', '--dev-auth'], { cwd: root, env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir }, stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitReady() {
+  for (let i = 0; i < 50; i++) {
+    try { if ((await fetch(`http://127.0.0.1:${PORT}/healthz`)).ok) return; } catch (e) { /* pas encore prêt */ }
+    await sleep(200);
+  }
+  throw new Error('serveur non démarré');
+}
 
 function client(origin = `http://127.0.0.1:${PORT}`) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Origin: origin } });
@@ -38,7 +45,7 @@ function client(origin = `http://127.0.0.1:${PORT}`) {
 const last = (c, type) => [...c.inbox].reverse().find((m) => m.type === type);
 
 (async () => {
-  await sleep(800);
+  await waitReady();
   const bad = client('http://evil.example');
   await assert.rejects(bad.open());
   console.log('ok  origine non autorisée refusée');
