@@ -212,9 +212,12 @@ try {
   await A.type('.chat-form input', 'Bonjour depuis A');
   await A.clickText('Envoyer');
   await A.until(`document.querySelector('.chat-list')?.innerText.includes('Bonjour depuis A')`, 'message chez A');
+  await B.until(`(() => { const b = document.querySelector('.chat-head .badge'); return b && !b.hidden && b.textContent === '1'; })()`, 'pastille « 1 » chez B', 20000);
+  assert.equal(await A.ev(`document.querySelector('.chat-head .badge').hidden`), true, "l'auteur ne doit pas avoir de pastille");
   await B.click('.chat-head');
   await B.until(`document.querySelector('.chat-list')?.innerText.includes('Bonjour depuis A')`, 'message chez B', 20000);
-  console.log('ok  discussion du projet : message reçu par B');
+  await B.until(`document.querySelector('.chat-head .badge').hidden`, 'pastille effacée à l’ouverture');
+  console.log('ok  discussion du projet : message reçu par B, pastille affichée puis effacée à l’ouverture');
 
   /* --- Planning --- */
   await A.clickText('Planning');

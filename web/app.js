@@ -16,6 +16,7 @@ const FIELD_LABELS = {
 const GIF_RE = /^https:\/\/(?:media\d*|i)\.giphy\.com\/[\w\-/.]+$/;
 const URL_RE = /^(https:\/\/[a-z0-9-]+\.supabase\.co|http:\/\/(127\.0\.0\.1|localhost):\d+)\/?$/i;
 const JOIN_RE = /^#\/join\/([0-9a-f]{64})$/i;
+const SOUND_KEY = 'pb.chatSound';   // '0' = son des notifications coupé
 const DURATIONS = [[1, '1 jour'], [3, '3 jours'], [7, '7 jours'], [14, '14 jours'], [30, '30 jours']];
 
 /* ---------- Utilitaires ---------- */
@@ -739,6 +740,9 @@ const chat = (() => {
   let open = false;
   let unread = 0;
   let seen = 0;
+  let primed = false;   // vrai après la première interrogation : les messages déjà présents ne comptent pas comme nouveaux
+  let muted = Boolean(storage) && storage.getItem(SOUND_KEY) === '0';
+  let audio = null;
   let pickerOpen = false;
   let gifs = [];
   let gifMsg = '';
@@ -750,9 +754,50 @@ const chat = (() => {
   const input = h('input', { type: 'text', maxlength: 500, placeholder: 'Écrire un message…', 'aria-label': 'Message' });
   const gifBtn = h('button', { class: 'btn btn-sm', type: 'button', onclick: () => { pickerOpen = !pickerOpen; drawPicker(); } }, 'GIF');
   const sendBtn = h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: submit }, 'Envoyer');
+  const soundBtn = h('button', { class: 'btn btn-sm', type: 'button', onclick: () => {
+    muted = !muted;
+    if (storage) storage.setItem(SOUND_KEY, muted ? '0' : '1');
+    drawSound();
+    if (!muted) { unlockAudio(); ding(); }
+  } });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-  const body = h('div', { class: 'chat-body', hidden: true }, list, picker, h('div', { class: 'chat-form' }, input, gifBtn, sendBtn));
+  const body = h('div', { class: 'chat-body', hidden: true }, list, picker, h('div', { class: 'chat-form' }, soundBtn, input, gifBtn, sendBtn));
   chatRoot.append(toggle, body);
+
+  function drawSound() {
+    soundBtn.textContent = muted ? '🔕' : '🔔';
+    soundBtn.setAttribute('aria-pressed', String(!muted));
+    soundBtn.title = muted ? 'Son des notifications coupé' : 'Son des notifications activé';
+    soundBtn.setAttribute('aria-label', soundBtn.title);
+  }
+  drawSound();
+  /* Les navigateurs n'autorisent le son qu'après un geste de l'utilisateur : le contexte audio est créé au premier clic ou à la première touche. */
+  function unlockAudio() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!audio && Ctx) audio = new Ctx();
+      if (audio && audio.state === 'suspended') audio.resume();
+    } catch (e) { audio = null; }
+  }
+  document.addEventListener('pointerdown', unlockAudio, { once: true });
+  document.addEventListener('keydown', unlockAudio, { once: true });
+  /** Deux notes brèves et douces (≈ 0,3 s, volume bas). Sans effet si le son est coupé ou pas encore autorisé. */
+  function ding() {
+    if (muted || !audio || audio.state !== 'running') return;
+    const t0 = audio.currentTime;
+    [[880, 0], [1175, 0.12]].forEach(([freq, delay]) => {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + delay);
+      gain.gain.exponentialRampToValueAtTime(0.06, t0 + delay + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + 0.18);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t0 + delay);
+      osc.stop(t0 + delay + 0.2);
+    });
+  }
 
   function setOpen(v) {
     open = v;
@@ -786,12 +831,15 @@ const chat = (() => {
     list.replaceChildren(...msgs.map(msgEl));
     if (stick || open) list.scrollTop = list.scrollHeight;
     const fresh = msgs.filter((m) => m.id > seen && !(S.v.me && m.user_id === S.v.me.id));
-    if (!open && fresh.length && seen > 0) { unread += fresh.length; updateBadge(); }
+    if (primed && fresh.length) {
+      if (!open) { unread += fresh.length; updateBadge(); }
+      ding();
+    }
     if (msgs.length) seen = Math.max(seen, msgs[msgs.length - 1].id);
   }
   async function poll() {
     if (!pid || document.hidden) return;
-    try { await store.pollChat(pid); } catch (e) { /* réseau coupé ou projet quitté : on réessaiera */ }
+    try { await store.pollChat(pid); primed = true; } catch (e) { /* réseau coupé ou projet quitté : on réessaiera */ }
   }
 
   async function search(q) {
@@ -835,7 +883,7 @@ const chat = (() => {
     attach(projectId) {
       if (projectId === pid) return;
       clearInterval(timer);
-      pid = projectId; seen = 0; unread = 0; updateBadge(); pickerOpen = false; drawPicker();
+      pid = projectId; seen = 0; primed = false; unread = 0; updateBadge(); pickerOpen = false; drawPicker();
       chatRoot.hidden = !pid;
       list.replaceChildren();
       if (pid) { poll(); timer = setInterval(poll, 5000); }
