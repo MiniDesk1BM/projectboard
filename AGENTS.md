@@ -25,4 +25,3 @@ This file provides guidance to agents when working with code in this repository.
 - Tests : PGlite n'a qu'une connexion, donc la vraie concurrence (verrous) n'y est pas testable ; ne pas écrire de test qui prétende le contraire. Le magasin tourne dans les tests avec minuteries neutralisées : on pilote `syncNow()` / `flush()` à la main, et les pannes sont injectées par nom de fonction (`faults.failName`).
 - `srv.expireTokens()` / `revokeRefreshTokens()` touchent tous les navigateurs du faux serveur : les placer en fin de scénario.
 - Sous Windows PowerShell, `Set-Content`/`Get-Content` réécrivent l'encodage (BOM, accents) : modifier les fichiers avec les outils d'édition, pas par script.
-- L'ancienne version Node (WebSocket, SAML, Docker) est conservée sur la branche `legacy-node`.

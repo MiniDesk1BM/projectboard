@@ -49,8 +49,6 @@ npm test
 
 `npm test` enchaîne : vérification de syntaxe, tests du schéma SQL sur un vrai Postgres (PGlite), tests du client contre un faux Supabase (conflits, hors-ligne, pannes, usage unique) et test d'interface dans Edge/Chrome headless (deux navigateurs isolés). Voir [`AGENTS.md`](AGENTS.md) pour l'architecture détaillée.
 
-L'ancienne version Node.js (WebSocket, SAML, Docker) est conservée sur la branche `legacy-node`.
-
 ## Licence
 
 MIT, voir [`LICENSE`](LICENSE).
