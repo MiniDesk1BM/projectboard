@@ -50,3 +50,11 @@ ibmcloud ce app create --name projectboard --image <registre>/<ns>/projectboard 
 
 ## Essai local sans SSO
 `npm run dev` (127.0.0.1 uniquement, authentification anonyme). Ne jamais utiliser `--dev-auth` en ligne.
+
+## Essai en petit groupe sans domaine ni compte payant (tunnel Cloudflare temporaire)
+`powershell -ExecutionPolicy Bypass -File .\start-tunnel.ps1`
+- Lance `node server.js --access-code` sur 127.0.0.1 et un tunnel `trycloudflare.com` (HTTPS fourni par Cloudflare).
+- Un code d'accès aléatoire est affiché dans le terminal : à transmettre aux collaborateurs par un canal privé. Il change à chaque lancement.
+- Le lien change à chaque lancement et ne fonctionne que si le PC est allumé et le script en cours.
+- Le code est partagé : l'identité de chacun n'est pas vérifiée. Pour de vraies identités, utiliser SAML (voir ci-dessus).
+- 5 essais ratés par IP et par 15 minutes, puis blocage.

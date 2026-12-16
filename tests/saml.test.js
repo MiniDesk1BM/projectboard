@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 // Test SAML de bout en bout avec un faux fournisseur d'identité (IdP) local.
 // Vérifie le parcours nominal et le rejet des attaques courantes. Usage : node tests/saml.test.js
 const assert = require('node:assert/strict');

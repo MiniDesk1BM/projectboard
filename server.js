@@ -19,6 +19,9 @@ const { SAML, InMemoryCacheProvider, ValidateInResponseTo } = require('@node-sam
 
 /* ---------- Configuration ---------- */
 const DEV_AUTH = process.argv.includes('--dev-auth');
+const CODE_AUTH = process.argv.includes('--access-code'); // code d'accès partagé (essai en petit groupe, derrière un tunnel)
+const ACCESS_CODE = process.env.ACCESS_CODE || '';
+const TRUST_CF = process.env.TRUST_CLOUDFLARE === '1'; // IP client lue dans CF-Connecting-IP (service joignable uniquement via le tunnel)
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
@@ -41,6 +44,9 @@ if (!HOST || HOST === '0.0.0.0' || HOST === '::') {
 if (DEV_AUTH && !isLoopback(HOST)) {
   fatal('--dev-auth (sans authentification) n’est autorisé que sur 127.0.0.1.');
 }
+if (DEV_AUTH && CODE_AUTH) fatal('--dev-auth et --access-code sont exclusifs.');
+if (CODE_AUTH && ACCESS_CODE.length < 16) fatal('ACCESS_CODE (16 caractères minimum) est requis avec --access-code.');
+if (CODE_AUTH && !isLoopback(HOST)) fatal('--access-code n’est autorisé que sur 127.0.0.1 (derrière un tunnel).');
 
 const LIMITS = {
   maxConnections: 200, maxUsers: 500, maxProjects: 500, maxTasks: 500, maxChat: 200,
@@ -324,7 +330,7 @@ function onHello(ws, msg, ip) {
   ws.page = typeof msg.page === 'string' && PAGE_RE.test(msg.page) ? msg.page : 'home';
   send(ws, {
     type: 'welcome', me: publicUser(user), cid: ws.cid, created: Boolean(token), token,
-    auth: DEV_AUTH ? 'dev' : 'saml',
+    auth: DEV_AUTH ? 'dev' : CODE_AUTH ? 'code' : 'saml',
     users: usersList(), online: onlineList(), projects: visibleProjects(user.id),
     chat: db.chat, giphy: Boolean(process.env.GIPHY_API_KEY),
   });
@@ -471,12 +477,12 @@ async function onMessage(ws, raw, ip) {
 
 
 /* ---------- SAML 2.0 (Service Provider) ---------- */
-const SESSION_TTL_MS = 8 * 3600e3;
+const SESSION_TTL_MS = (CODE_AUTH ? 30 * 24 : 8) * 3600e3;
 const LOGIN_TTL_S = 300;
 let PUBLIC_ORIGIN = '';
 let saml = null;
 
-if (!DEV_AUTH) {
+if (!DEV_AUTH && !CODE_AUTH) {
   const need = (k) => process.env[k] || fatal(`Variable d’environnement manquante : ${k} (ou lancez en local avec --dev-auth).`);
   const publicUrl = new URL(need('PUBLIC_URL'));
   if (publicUrl.protocol !== 'https:' && !isLoopback(publicUrl.hostname)) fatal('PUBLIC_URL doit être en HTTPS.');
@@ -504,7 +510,7 @@ if (!DEV_AUTH) {
   });
 }
 
-const SECURE_COOKIES = PUBLIC_ORIGIN.startsWith('https:');
+const SECURE_COOKIES = CODE_AUTH || PUBLIC_ORIGIN.startsWith('https:'); // le tunnel apporte le HTTPS
 const SESSION_COOKIE = SECURE_COOKIES ? '__Host-pb_session' : 'pb_session';
 const LOGIN_COOKIE = SECURE_COOKIES ? '__Host-pb_login' : 'pb_login';
 
@@ -545,6 +551,16 @@ function pruneSessions() {
   let changed = false;
   for (const [k, s] of Object.entries(db.sessions)) if (s.exp < now) { delete db.sessions[k]; changed = true; }
   if (changed) persist();
+}
+
+function newAnonymousUser() {
+  if (Object.keys(db.users).length >= LIMITS.maxUsers) return null;
+  const { pseudo, icon } = makePseudo();
+  const user = { id: newId(), pseudo, icon, createdAt: new Date().toISOString() };
+  db.users[user.id] = user;
+  persist();
+  log('info', 'Nouvel utilisateur', { userId: user.id });
+  return user;
 }
 
 function userForSubject(issuer, nameID) {
@@ -606,6 +622,48 @@ function reply(res, status, body = '', headers = {}) {
   res.end(body);
 }
 
+const clientIp = (req) => {
+  const cf = req.headers['cf-connecting-ip'];
+  return (TRUST_CF && typeof cf === 'string' && cf.length <= 64 ? cf : req.socket.remoteAddress) || 'unknown';
+};
+const loginFails = new Map(); // ip -> horodatages des échecs
+const CODE_PAGE = (msg) => '<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+  + '<title>Accès</title><link rel="stylesheet" href="styles.css"></head><body><main><div class="panel"><h2>Accès au tableau de projets</h2>'
+  + (msg ? `<p role="alert">${msg}</p>` : '')
+  + '<form method="post" action="/login"><p><label>Code d’accès <input type="password" name="code" autocomplete="off" maxlength="128" required autofocus></label></p>'
+  + '<p><button type="submit">Entrer</button></p></form></div></main></body></html>';
+const CODE_PAGE_HEADERS = {
+  'Content-Type': 'text/html; charset=utf-8',
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+};
+
+async function handleCodeLogin(req, res) {
+  const ip = clientIp(req);
+  const now = Date.now();
+  const fails = (loginFails.get(ip) || []).filter((t) => now - t < 15 * 60e3);
+  if (fails.length >= 5) return reply(res, 429, CODE_PAGE('Trop d’essais. Réessayez plus tard.'), CODE_PAGE_HEADERS);
+  if (!originAllowed(req.headers.origin, req.headers.host)) return reply(res, 403, 'Origine refusée', { 'Content-Type': 'text/plain; charset=utf-8' });
+  let code = '';
+  try {
+    if (/^application\/x-www-form-urlencoded/i.test(req.headers['content-type'] || '')) {
+      code = new URLSearchParams(await readBody(req, 4096)).get('code') || '';
+    }
+  } catch (e) { /* corps invalide : traité comme un échec */ }
+  const h = (s) => crypto.createHash('sha256').update(s).digest();
+  if (!crypto.timingSafeEqual(h(code), h(ACCESS_CODE))) {
+    fails.push(now);
+    loginFails.set(ip, fails);
+    log('warn', 'Code d’accès refusé');
+    return reply(res, 403, CODE_PAGE('Code incorrect.'), CODE_PAGE_HEADERS);
+  }
+  loginFails.delete(ip);
+  const user = newAnonymousUser();
+  if (!user) return reply(res, 503, CODE_PAGE('Capacité atteinte.'), CODE_PAGE_HEADERS);
+  const token = createSession(user.id);
+  pruneSessions();
+  reply(res, 302, '', { Location: '/', 'Set-Cookie': cookie(SESSION_COOKIE, token, { maxAge: SESSION_TTL_MS / 1000, sameSite: 'Lax' }) });
+}
+
 const LOGGED_OUT_PAGE = '<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><title>Déconnecté</title>'
   + '<link rel="stylesheet" href="styles.css"></head><body><main><div class="panel"><h2>Vous êtes déconnecté</h2>'
   + '<p><a href="/login">Se reconnecter</a></p></div></main></body></html>';
@@ -651,8 +709,14 @@ async function handler(req, res) {
 
   if (pathname === '/healthz' && (method === 'GET' || method === 'HEAD')) return reply(res, 200, 'ok', { 'Content-Type': 'text/plain; charset=utf-8' });
 
-  if (!DEV_AUTH) {
+  if (CODE_AUTH) {
     if (pathname === '/login' && method === 'GET') {
+      return sessionFrom(req) ? reply(res, 302, '', { Location: '/' }) : reply(res, 200, CODE_PAGE(''), CODE_PAGE_HEADERS);
+    }
+    if (pathname === '/login' && method === 'POST') return handleCodeLogin(req, res);
+  }
+  if (!DEV_AUTH) {
+    if (!CODE_AUTH && pathname === '/login' && method === 'GET') {
       try {
         const nonce = crypto.randomBytes(24).toString('hex');
         const url = await saml.getAuthorizeUrlAsync(nonce, {});
@@ -662,8 +726,8 @@ async function handler(req, res) {
         return reply(res, 500, 'Erreur', { 'Content-Type': 'text/plain; charset=utf-8' });
       }
     }
-    if (pathname === '/saml/acs' && method === 'POST') return handleAcs(req, res);
-    if (pathname === '/saml/metadata' && method === 'GET') {
+    if (!CODE_AUTH && pathname === '/saml/acs' && method === 'POST') return handleAcs(req, res);
+    if (!CODE_AUTH && pathname === '/saml/metadata' && method === 'GET') {
       return reply(res, 200, saml.generateServiceProviderMetadata(null, null), { 'Content-Type': 'application/samlmetadata+xml; charset=utf-8' });
     }
     if (pathname === '/logout' && method === 'POST') {
@@ -734,7 +798,7 @@ server.on('upgrade', (req, socket, head) => {
     ws.win = {};
     ws.alive = true;
     conns.add(ws);
-    const ip = req.socket.remoteAddress || 'unknown';
+    const ip = clientIp(req);
     const helloTimer = setTimeout(() => { if (!ws.user) ws.close(1008); }, 5000);
     ws.on('pong', () => { ws.alive = true; });
     ws.on('message', (raw) => { onMessage(ws, raw, ip); });
@@ -768,7 +832,7 @@ process.on('SIGTERM', shutdown);
 
 server.listen(PORT, HOST, () => {
   log('info', 'Serveur démarré', {
-    url: `${tlsOptions ? 'https' : 'http'}://${HOST}:${PORT}`, auth: DEV_AUTH ? 'dev (sans authentification)' : 'saml', gif: Boolean(process.env.GIPHY_API_KEY),
+    url: `${tlsOptions ? 'https' : 'http'}://${HOST}:${PORT}`, auth: DEV_AUTH ? 'dev (sans authentification)' : CODE_AUTH ? 'code' : 'saml', gif: Boolean(process.env.GIPHY_API_KEY),
   });
 });
 

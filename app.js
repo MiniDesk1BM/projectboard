@@ -98,7 +98,7 @@
         S.projects = m.projects;
         S.chat = m.chat;
         S.giphy = m.giphy;
-        logoutBtn.hidden = m.auth !== 'saml';
+        logoutBtn.hidden = m.auth === 'dev';
         S.connected = true;
         banner.hidden = true;
         if (m.created) toast(`Bienvenue ! Votre pseudo : ${m.me.icon} ${m.me.pseudo}`);

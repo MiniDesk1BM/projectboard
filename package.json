@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js --dev-auth",
-    "test": "node tests/integration.test.js && node tests/saml.test.js"
+    "test": "node tests/integration.test.js && node tests/saml.test.js && node tests/code.test.js"
   },
   "engines": {
     "node": ">=20"
