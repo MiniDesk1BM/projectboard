@@ -67,15 +67,16 @@ const last = (c, type) => [...c.inbox].reverse().find((m) => m.type === type);
   a2.ws.close();
   console.log('ok  reconnexion par jeton = même identité');
 
-  a.send({ type: 'project_create', def: { name: 'P1', objectives: ['Obj1', 'Obj2'], priority: 'haute' }, members: [{ userId: wa.me.id }], seed: true });
-  await a.wait((m) => m.type === 'error' && /2 à 10/.test(m.message));
+  a.send({ type: 'project_create', def: { name: 'Solo', objectives: ['Obj1'], priority: 'basse' }, members: [{ userId: wa.me.id }], seed: false });
+  await a.wait((m) => m.type === 'project_created');
   a.send({ type: 'project_create', def: { name: 'P1', objectives: ['Obj1', 'Obj2'], priority: 'haute' }, members: [{ userId: wa.me.id, role: 'Chef' }, { userId: wb.me.id, role: 'Dev' }], seed: true });
-  const created = await a.wait((m) => m.type === 'project_created');
+  await sleep(300);
+  const created = last(a, 'project_created');
   const pb = await b.wait((m) => m.type === 'projects' && m.projects.length === 1);
   assert.equal(pb.projects[0].tasks.length, 2);
   assert.equal(c.inbox.filter((m) => m.type === 'projects' && m.projects.length).length, 0);
   const pid = created.id;
-  console.log('ok  projet 2-10 membres, visible des membres seulement');
+  console.log('ok  projet solo accepté ; projet à 2 membres visible des membres seulement');
 
   a.send({ type: 'task_create', projectId: pid, task: { title: 'Maquette', category: 'conception', status: 'todo', assignees: [wb.me.id], start: '2026-12-01', due: '2026-12-10' } });
   a.send({ type: 'task_create', projectId: pid, task: { title: 'X', category: 'hack' } });
@@ -83,12 +84,12 @@ const last = (c, type) => [...c.inbox].reverse().find((m) => m.type === type);
   a.send({ type: 'task_create', projectId: pid, task: { title: 'Y', assignees: [wc.me.id] } });
   await a.wait((m) => m.type === 'error' && /non-membre/.test(m.message));
   await sleep(200);
-  let p = last(b, 'projects').projects[0];
+  let p = last(b, 'projects').projects.find((x) => x.id === pid);
   assert.equal(p.tasks.length, 3);
   const t = p.tasks.find((x) => x.title === 'Maquette');
   b.send({ type: 'task_update', projectId: pid, taskId: t.id, patch: { status: 'done' } });
   await sleep(200);
-  p = last(a, 'projects').projects[0];
+  p = last(a, 'projects').projects.find((x) => x.id === pid);
   assert.equal(p.tasks.find((x) => x.id === t.id).status, 'done');
   console.log('ok  tâches : création, affectation, statut, validations');
 

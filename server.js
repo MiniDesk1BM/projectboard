@@ -208,7 +208,7 @@ function parseMembers(arr, ownerId) {
     out.push({ userId: uid, role: str(m.role, 60) });
   }
   if (!seen.has(ownerId)) out.unshift({ userId: ownerId, role: '' });
-  if (out.length < 2 || out.length > 10) fail('L’équipe doit compter de 2 à 10 collaborateurs');
+  if (out.length > 10) fail('L’équipe ne peut pas dépasser 10 collaborateurs');
   return out;
 }
 

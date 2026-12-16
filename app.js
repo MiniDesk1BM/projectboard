@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const MIN_MEMBERS = 2;
+  const MIN_MEMBERS = 1;
   const MAX_MEMBERS = 10;
   const TOKEN_KEY = 'projectboard.token';
   const COLORS = ['#0c66e4', '#1f845a', '#c9372c', '#7c5cd8', '#e2740b', '#00828b', '#a54800', '#ae4787', '#5e6c84', '#4c6b1f'];
@@ -418,7 +418,7 @@
     };
   }
 
-  /* Équipe : on choisit parmi les utilisateurs connus (de 2 à 10, vous inclus) */
+  /* Équipe : on choisit parmi les utilisateurs connus (jusqu'à 10, vous inclus) */
   function teamForm(selected, readOnly) {
     const sel = new Map(selected.map((m) => [m.userId, m.role || '']));
     if (!readOnly && S.me && !sel.has(S.me.id)) sel.set(S.me.id, '');
@@ -446,7 +446,7 @@
         role);
     });
     function update() {
-      counter.textContent = `${sel.size} collaborateur(s) sélectionné(s) – entre ${MIN_MEMBERS} et ${MAX_MEMBERS} requis.`;
+      counter.textContent = `${sel.size} collaborateur(s) sélectionné(s) – ${MAX_MEMBERS} maximum.`;
     }
     update();
     return {
@@ -454,7 +454,7 @@
       read: () => [...sel.entries()].map(([userId, role]) => ({ userId, role: role.trim() })),
       validate() {
         let msg = '';
-        if (sel.size < MIN_MEMBERS || sel.size > MAX_MEMBERS) msg = `L’équipe doit compter de ${MIN_MEMBERS} à ${MAX_MEMBERS} collaborateurs.`;
+        if (sel.size < MIN_MEMBERS || sel.size > MAX_MEMBERS) msg = `L’équipe ne peut pas dépasser ${MAX_MEMBERS} collaborateurs.`;
         error.textContent = msg;
         return !msg;
       },
