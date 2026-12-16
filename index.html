@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProjectBoard – Organisation de projets</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="brand" id="btn-home" type="button">ProjectBoard</button>
+    <span class="topbar-title" id="topbar-title"></span>
+    <div class="presence" id="presence" aria-label="Utilisateurs connectés"></div>
+    <button class="btn btn-primary" id="btn-new" type="button">+ Nouveau projet</button>
+  </header>
+  <div id="conn-banner" class="banner" hidden>Connexion au serveur perdue… reconnexion en cours.</div>
+  <main id="app"></main>
+  <div id="cursors" aria-hidden="true"></div>
+  <aside id="chat" class="chat"></aside>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="overlay" class="overlay" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
