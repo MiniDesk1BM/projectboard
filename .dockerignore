@@ -1,7 +1,0 @@
-node_modules
-data
-tests
-.git
-.env*
-*.log
-DEPLOY.md

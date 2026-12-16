@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://media.giphy.com https://media0.giphy.com https://media1.giphy.com https://media2.giphy.com https://media3.giphy.com https://media4.giphy.com https://i.giphy.com data:; connect-src https://*.supabase.co https://api.giphy.com; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>ProjectBoard – Organisation de projets</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="brand" id="btn-home" type="button">ProjectBoard</button>
+    <span class="topbar-title" id="topbar-title"></span>
+    <div class="presence" id="presence" aria-label="Collaborateurs connectés"></div>
+    <span class="save-status" id="save-status" role="status" aria-live="polite"></span>
+    <button class="btn btn-primary" id="btn-new" type="button">+ Nouveau projet</button>
+  </header>
+  <div id="conflict-banner" class="banner banner-warn" hidden></div>
+  <div id="error-banner" class="banner" hidden></div>
+  <main id="app"><div class="home"><h1>Chargement…</h1></div></main>
+  <aside id="chat" class="chat" hidden></aside>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="overlay" class="overlay" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

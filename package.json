@@ -1,20 +1,18 @@
 {
   "name": "projectboard",
-  "version": "2.0.0",
-  "description": "Dashboard collaboratif de gestion de projets (tableau, planning, chat, présence)",
+  "version": "3.0.0",
+  "description": "Dashboard collaboratif de gestion de projets (tableau, planning, chat) : site statique + Supabase",
   "private": true,
   "license": "MIT",
-  "main": "server.js",
+  "type": "module",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node server.js --dev-auth",
-    "test": "node tests/integration.test.js && node tests/saml.test.js && node tests/code.test.js"
+    "check": "node --check web/app.js && node --check web/store.js && node --check web/api.js && node --check web/config.js",
+    "test": "npm run check && node tests/sql.test.cjs && node tests/store.test.mjs && node tests/ui.test.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
-  "dependencies": {
-    "@node-saml/node-saml": "5.2.0",
-    "ws": "8.23.2"
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3"
   }
 }

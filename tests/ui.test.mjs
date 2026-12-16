@@ -1,0 +1,247 @@
+// Test d'interface : Edge headless (protocole CDP) contre le faux Supabase. Deux « personnes » = deux contextes de navigateur isolés.
+// Usage : node tests/ui.test.mjs        (variable EDGE_PATH pour indiquer un autre navigateur Chromium)
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { startFakeSupabase } from './fake-supabase.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.join(here, '..', 'web');
+const shotDir = path.join(here, '..', '.bob', 'tmp', 'ui');
+fs.mkdirSync(shotDir, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const EDGE = [process.env.EDGE_PATH, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/chromium', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
+if (!EDGE) { console.log('SKIP : aucun navigateur Chromium trouvé (définissez EDGE_PATH)'); process.exit(0); }
+
+const srv = await startFakeSupabase();
+
+/* Site statique de test : web/ tel quel, sauf config.js (pointé vers le faux Supabase) et la CSP (autorise 127.0.0.1). */
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+const site = http.createServer((req, res) => {
+  const name = new URL(req.url, 'http://x').pathname.replace(/^\/+/, '') || 'index.html';
+  if (name === 'config.js') {
+    res.writeHead(200, { 'Content-Type': MIME['.js'] });
+    return res.end(`export const CONFIG = { supabaseUrl: ${JSON.stringify(srv.url)}, supabaseKey: ${JSON.stringify(srv.key)}, giphyKey: '' };`);
+  }
+  const file = path.join(webDir, name);
+  if (!file.startsWith(webDir + path.sep) || !fs.existsSync(file)) { res.writeHead(404); return res.end('not found'); }
+  let body = fs.readFileSync(file);
+  if (name === 'index.html') body = Buffer.from(body.toString('utf8').replace('connect-src ', 'connect-src http://127.0.0.1:* '));
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  res.end(body);
+});
+await new Promise((r) => site.listen(0, '127.0.0.1', r));
+const SITE = `http://127.0.0.1:${site.address().port}/`;
+
+/* Navigateur */
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-ui-'));
+const edge = spawn(EDGE, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--window-size=1280,900', 'about:blank'],
+  { stdio: ['ignore', 'ignore', 'pipe'] });
+const wsUrl = await new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error('Navigateur injoignable')), 20000);
+  let buf = '';
+  edge.stderr.on('data', (d) => { buf += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(buf); if (m) { clearTimeout(t); resolve(m[1]); } });
+});
+
+class Cdp {
+  constructor(url) { this.id = 0; this.cb = new Map(); this.ev = []; this.ws = new WebSocket(url); this.ready = new Promise((r) => this.ws.addEventListener('open', r)); this.ws.addEventListener('message', (m) => this.onMsg(JSON.parse(m.data))); }
+  onMsg(m) { if (m.id && this.cb.has(m.id)) { const { res, rej } = this.cb.get(m.id); this.cb.delete(m.id); if (m.error) rej(new Error(m.error.message)); else res(m.result); } else if (m.method) for (const f of this.ev) f(m); }
+  send(method, params = {}, sessionId) { const id = ++this.id; this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })); return new Promise((res, rej) => this.cb.set(id, { res, rej })); }
+}
+const cdp = new Cdp(wsUrl);
+await cdp.ready;
+
+const problems = [];   // erreurs JS / violations CSP / erreurs réseau inattendues
+async function person(name) {
+  const { browserContextId } = await cdp.send('Target.createBrowserContext');
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const s = (m, p) => cdp.send(m, p, sessionId);
+  await s('Page.enable'); await s('Runtime.enable'); await s('Log.enable');
+  await s('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  cdp.ev.push((m) => {
+    if (m.sessionId !== sessionId) return;
+    if (m.method === 'Runtime.exceptionThrown') problems.push(`${name}: exception ${m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text}`);
+    if (m.method === 'Log.entryAdded' && ['error', 'warning'].includes(m.params.entry.level) && !/status of (4\d\d|5\d\d)|ERR_EMPTY_RESPONSE/.test(m.params.entry.text)) problems.push(`${name}: ${m.params.entry.text} ${m.params.entry.url || ''}`);
+  });
+  const P = {
+    name,
+    async goto(url) { await s('Page.navigate', { url }); await sleep(300); },
+    async ev(expr) {
+      const r = await s('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+      if (r.exceptionDetails) throw new Error(`${name}: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+      return r.result.value;
+    },
+    async until(expr, label, ms = 12000) {
+      const end = Date.now() + ms;
+      while (Date.now() < end) { try { if (await P.ev(expr)) return; } catch (e) { /* page en cours de chargement */ } await sleep(80); }
+      await P.shot(`echec-${name}`);
+      throw new Error(`${name}: délai dépassé : ${label}\n${(await P.ev('document.body.innerText').catch(() => '')).slice(0, 600)}`);
+    },
+    click: (sel) => P.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('introuvable: ' + ${JSON.stringify(sel)}); e.click(); return true; })()`),
+    clickText: (txt, scope = 'button') => P.ev(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(scope)})].find((x) => x.textContent.trim() === ${JSON.stringify(txt)} && !x.disabled); if (!e) throw new Error('bouton introuvable: ' + ${JSON.stringify(txt)}); e.click(); return true; })()`),
+    type: (sel, v) => P.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('introuvable: ' + ${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`),
+    text: () => P.ev('document.body.innerText'),
+    async shot(label) {
+      const r = await s('Page.captureScreenshot', { format: 'png' });
+      const f = path.join(shotDir, `${label}.png`);
+      fs.writeFileSync(f, Buffer.from(r.data, 'base64'));
+      return f;
+    },
+  };
+  return P;
+}
+const modal = '.overlay:not([hidden]) .modal';
+
+let code = 0;
+try {
+  const A = await person('A');
+  const B = await person('B');
+  const C = await person('C');
+
+  /* --- A : crée un projet --- */
+  await A.goto(SITE);
+  await A.until(`document.getElementById('save-status').textContent.includes('Enregistré') && document.querySelector('.pcard-new')`, 'accueil prêt');
+  assert.match(await A.text(), /Aucun projet pour le moment/);
+  await A.click('#btn-new');
+  await A.until(`document.querySelector('${modal} input[type=text]')`, 'assistant ouvert');
+  await A.click(`${modal} .modal-actions .btn-primary`);                              // nom vide : refusé
+  assert.match(await A.text(), /nom du projet est obligatoire/);
+  await A.ev(`(() => { const m = document.querySelector('${modal}'); const set = (e, v) => { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); };
+    set(m.querySelector('input[type=text]'), 'Refonte du site'); const ta = m.querySelectorAll('textarea'); set(ta[0], 'Description <b>non interprétée</b>'); set(ta[1], 'Maquettes\\nIntégration'); return true; })()`);
+  await A.shot('1-assistant');
+  await A.click(`${modal} .modal-actions .btn-primary`);
+  await A.until(`document.querySelector('${modal} h3')`, 'étape de validation');
+  await A.clickText('Créer le projet');
+  await A.until(`document.querySelector('#btn-gen-invite')`, 'onglet Équipe affiché');
+  await A.until(`!document.querySelector('#btn-gen-invite').disabled`, 'projet enregistré');
+  console.log('ok  A : projet créé, onglet Équipe affiché');
+
+  /* --- A : génère un lien --- */
+  await A.click('#btn-gen-invite');
+  await A.until(`document.getElementById('invite-url')`, 'lien généré');
+  const link = await A.ev(`document.getElementById('invite-url').value`);
+  assert.match(link, /#\/join\/[0-9a-f]{64}$/);
+  await A.shot('2-lien-invitation');
+  console.log('ok  A : lien d\'invitation généré (jeton de 64 caractères dans le fragment d\'URL)');
+
+  /* --- B : ouvre le lien --- */
+  await B.goto(link);
+  await B.until(`document.getElementById('btn-join') && !document.getElementById('btn-join').disabled`, 'page de jonction');
+  assert.match(await B.text(), /ne fonctionne qu’une seule fois/);
+  await B.shot('3-page-jonction');
+  await B.click('#btn-join');
+  await B.until(`document.querySelector('.pv-head h1')?.textContent === 'Refonte du site'`, 'B dans le projet');
+  assert.ok(!(await B.ev('location.hash')), 'le jeton est retiré de l\'URL après usage');
+  console.log('ok  B : rejoint le projet avec le lien, jeton retiré de l\'URL');
+
+  /* --- C : le même lien ne marche plus --- */
+  await C.goto(link);
+  await C.until(`document.getElementById('btn-join') && !document.getElementById('btn-join').disabled`, 'page de jonction C');
+  await C.click('#btn-join');
+  await C.until(`document.querySelector('.join .error')`, 'refus affiché');
+  assert.match(await C.ev(`document.querySelector('.join .error').textContent`), /invalide, expirée ou déjà utilisée/);
+  await C.shot('4-lien-deja-utilise');
+  console.log('ok  C : le même lien est refusé (usage unique)');
+
+  /* --- Échappement du texte utilisateur --- */
+  await B.clickText('Définition');
+  await B.until(`document.querySelector('.panel textarea')`, 'définition visible');
+  const desc = await B.ev(`document.querySelector('.panel textarea').value`);
+  assert.equal(desc, 'Description <b>non interprétée</b>');
+  assert.equal(await B.ev(`document.querySelectorAll('.panel b').length`), 0);
+  assert.equal(await B.ev(`document.querySelector('.panel input[type=text]').disabled`), true, 'lecture seule pour un non-propriétaire');
+  console.log('ok  texte non interprété comme HTML ; définition en lecture seule pour B');
+
+  /* --- B crée une tâche, A la voit (sans recharger) --- */
+  await B.clickText('Tâches');
+  await B.until(`document.querySelector('.column')`, 'tableau');
+  await B.clickText('+ Nouvelle tâche');
+  await B.until(`document.querySelector('${modal} input[type=text]')`, 'formulaire tâche');
+  await B.type(`${modal} input[type=text]`, 'Tâche de B');
+  await B.clickText('Enregistrer');
+  await B.until(`[...document.querySelectorAll('.kcard .title')].some((e) => e.textContent === 'Tâche de B')`, 'tâche visible chez B');
+  await A.clickText('Tâches');
+  await A.until(`[...document.querySelectorAll('.kcard .title')].some((e) => e.textContent === 'Tâche de B')`, 'tâche de B visible chez A', 20000);
+  await A.shot('5-tableau-A');
+  console.log('ok  tâche créée par B visible chez A à la synchronisation suivante');
+
+  /* --- Modification simultanée du même champ : conflit proposé --- */
+  const openTaskOf = (P) => P.ev(`(() => { [...document.querySelectorAll('.kcard')].find((e) => e.textContent.includes('Tâche de B')).click(); return true; })()`);
+  await openTaskOf(A); await A.until(`document.querySelector('${modal} select')`, 'tâche ouverte chez A');
+  await openTaskOf(B); await B.until(`document.querySelector('${modal} select')`, 'tâche ouverte chez B');
+  const setStatus = (P, v) => P.ev(`(() => { const s = document.querySelectorAll('${modal} select')[1]; s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  await setStatus(A, 'done'); await setStatus(B, 'doing');
+  await A.clickText('Enregistrer');
+  await A.until(`document.getElementById('save-status').textContent.includes('Enregistré')`, 'A enregistré');
+  await B.clickText('Enregistrer');
+  await B.until(`!document.getElementById('conflict-banner').hidden`, 'conflit signalé chez B');
+  await B.clickText('Résoudre');
+  await B.until(`document.querySelector('.conflict')`, 'comparaison affichée');
+  const cmp = await B.ev(`document.querySelector('.conflict').innerText`);
+  assert.match(cmp, /Fait/); assert.match(cmp, /En cours/);
+  await B.shot('6-conflit');
+  await B.clickText('Garder celle de l’autre');
+  await B.until(`document.getElementById('conflict-banner').hidden`, 'conflit résolu');
+  await B.until(`document.querySelector('.column.st-done .kcard')`, 'la tâche est « Fait » chez B');
+  console.log('ok  même champ modifié des deux côtés : conflit présenté, résolu par « garder celle de l\'autre »');
+
+  /* --- Hors ligne : modification gardée puis envoyée --- */
+  srv.faults.offline = true;
+  await A.until(`(() => { const c = document.querySelector('.column.st-done .kcard'); return Boolean(c); })()`, 'carte chez A');
+  await A.ev(`(() => { [...document.querySelectorAll('.kcard')].find((e) => e.textContent.includes('Tâche de B')).click(); return true; })()`);
+  await A.until(`document.querySelector('${modal} input[type=text]')`, 'tâche ouverte');
+  await A.type(`${modal} input[type=text]`, 'Renommée hors ligne');
+  await A.clickText('Enregistrer');
+  await A.until(`document.getElementById('save-status').textContent.includes('Hors ligne')`, 'état hors ligne', 20000);
+  assert.match(await A.text(), /Renommée hors ligne/);
+  await A.shot('7-hors-ligne');
+  srv.faults.offline = false;
+  await A.until(`document.getElementById('save-status').textContent.includes('Enregistré')`, 'retour en ligne', 45000);
+  await B.until(`[...document.querySelectorAll('.kcard .title')].some((e) => e.textContent === 'Renommée hors ligne')`, 'B reçoit la modification', 20000);
+  console.log('ok  hors-ligne : « Hors ligne » affiché, modification conservée puis enregistrée au retour du réseau');
+
+  /* --- Discussion par projet --- */
+  await A.click('.chat-head');
+  await A.type('.chat-form input', 'Bonjour depuis A');
+  await A.clickText('Envoyer');
+  await A.until(`document.querySelector('.chat-list')?.innerText.includes('Bonjour depuis A')`, 'message chez A');
+  await B.click('.chat-head');
+  await B.until(`document.querySelector('.chat-list')?.innerText.includes('Bonjour depuis A')`, 'message chez B', 20000);
+  console.log('ok  discussion du projet : message reçu par B');
+
+  /* --- Planning --- */
+  await A.clickText('Planning');
+  await A.until(`document.querySelector('.gantt')`, 'planning');
+  await A.shot('8-planning');
+
+  /* --- Retrait du membre --- */
+  await A.clickText('Équipe');
+  await A.until(`[...document.querySelectorAll('.member-row .btn-danger')].length === 1`, 'bouton Retirer');
+  await A.ev(`window.confirm = () => true`);
+  await A.clickText('Retirer');
+  await B.until(`document.querySelector('.home')`, 'B renvoyé à l\'accueil', 20000);
+  console.log('ok  retrait de B : il perd l\'accès et revient à l\'accueil');
+
+  assert.deepEqual(problems, [], `Erreurs navigateur :\n${problems.join('\n')}`);
+  console.log('ok  aucune erreur JavaScript ni violation de Content-Security-Policy');
+  console.log(`\nTOUS LES TESTS D'INTERFACE OK (captures : ${shotDir})`);
+} catch (e) {
+  console.error('ÉCHEC :', e);
+  if (problems.length) console.error('Erreurs navigateur :\n' + problems.join('\n'));
+  code = 1;
+} finally {
+  try { await cdp.send('Browser.close'); } catch (e) { /* déjà fermé */ }
+  edge.kill();
+  site.close();
+  await srv.close();
+  await sleep(300);
+  try { fs.rmSync(profile, { recursive: true, force: true }); } catch (e) { /* verrou Windows : sans importance */ }
+  process.exit(code);
+}
