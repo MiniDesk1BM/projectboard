@@ -1,6 +1,6 @@
 # ProjectBoard
 
-Dashboard collaboratif de gestion de projets, façon Trello : définition du projet, tâches **À faire / En cours / Fait** classées **Conception / Développement / Tests**, planning (Gantt), progression calculée automatiquement (avec compteur de tâches en retard), recherche et filtre « Mes tâches », export JSON, commentaires sur chaque tâche (texte brut, 1000 caractères, 100 par tâche), discussion avec GIF. Pour des projets de **1 à 10 collaborateurs**.
+Dashboard collaboratif de gestion de projets, façon Trello : définition du projet, tâches **À faire / En cours / Fait** classées **Conception / Développement / Tests**, planning (Gantt), progression calculée automatiquement (avec compteur de tâches en retard), recherche et filtre « Mes tâches », export JSON, commentaires sur chaque tâche (texte brut, 1000 caractères, 100 par tâche ; modifiables et supprimables par leur auteur ; un commentaire peut signaler le **blocage** de la tâche et son motif, jusqu'au déblocage par n'importe quel membre), discussion avec GIF. Pour des projets de **1 à 10 collaborateurs**.
 
 Site statique hébergé sur **GitHub Pages**, données dans **Supabase** (offre gratuite). Aucun serveur à gérer.
 

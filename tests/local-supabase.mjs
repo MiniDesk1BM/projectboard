@@ -19,7 +19,8 @@ const TYPES = {
   update_task: [['p_task', 'uuid'], ['p_base', 'int'], ['p_patch', 'jsonb'], ['p_force', 'boolean']],
   delete_task: [['p_task', 'uuid'], ['p_base', 'int'], ['p_force', 'boolean']],
   post_message: [['p_project', 'uuid'], ['p_body', 'text'], ['p_gif', 'text']], chat_poll: [['p_project', 'uuid'], ['p_after', 'bigint']],
-  add_comment: [['p_task', 'uuid'], ['p_body', 'text']], list_comments: [['p_task', 'uuid']],
+  add_comment: [['p_task', 'uuid'], ['p_body', 'text'], ['p_block', 'boolean']], list_comments: [['p_task', 'uuid']],
+  edit_comment: [['p_comment', 'bigint'], ['p_body', 'text']], delete_comment: [['p_comment', 'bigint']], unblock_task: [['p_task', 'uuid']],
 };
 
 export async function startLocalSupabase({ port = 0 } = {}) {

@@ -94,6 +94,10 @@ create table if not exists public.task_comments (
   created_at timestamptz not null default now()
 );
 create index if not exists task_comments_task_idx on public.task_comments (task_id, id);
+-- Modification par l'auteur, et commentaire « de blocage » : la tâche pointe vers le commentaire qui explique son blocage
+alter table public.task_comments add column if not exists is_block boolean not null default false;
+alter table public.task_comments add column if not exists edited_at timestamptz;
+alter table public.tasks add column if not exists blocked_comment bigint;
 
 -- Nettoyage : une ancienne version envoyait le contenu des projets à un modèle externe (fonction Edge « ai-assist »).
 -- L'assistant est désormais calculé dans le navigateur, sans aucun envoi : ces objets sont supprimés s'ils existent.
@@ -329,10 +333,18 @@ $$;
 -- Sérialisation
 -- ---------------------------------------------------------------------------------------------
 
+-- Blocage en cours d'une tâche : le commentaire qui l'explique (null si la tâche n'est pas bloquée)
+create or replace function public._blocked_json(cid bigint)
+returns jsonb language sql stable set search_path = '' as $$
+  select jsonb_build_object('id', c.id, 'user_id', c.user_id, 'pseudo', pr.pseudo, 'icon', pr.icon, 'body', c.body, 'at', c.created_at)
+  from public.task_comments c left join public.profiles pr on pr.id = c.user_id where c.id = cid
+$$;
+
 create or replace function public._task_json(tid uuid)
 returns jsonb language sql stable set search_path = '' as $$
   select jsonb_build_object('id', t.id, 'version', t.version, 'fv', t.fv, 'data', t.data,
-    'created_at', t.created_at, 'updated_at', t.updated_at, 'updated_by', t.updated_by)
+    'created_at', t.created_at, 'updated_at', t.updated_at, 'updated_by', t.updated_by,
+    'blocked', public._blocked_json(t.blocked_comment))
   from public.tasks t where t.id = tid
 $$;
 
@@ -345,7 +357,8 @@ returns jsonb language sql stable set search_path = '' as $$
                         order by m.joined_at, m.user_id), '[]'::jsonb)
                 from public.members m join public.profiles pr on pr.id = m.user_id where m.project_id = p.id),
     'tasks', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'version', t.version, 'fv', t.fv, 'data', t.data,
-                        'created_at', t.created_at, 'updated_at', t.updated_at, 'updated_by', t.updated_by)
+                        'created_at', t.created_at, 'updated_at', t.updated_at, 'updated_by', t.updated_by,
+                        'blocked', public._blocked_json(t.blocked_comment))
                         order by t.created_at, t.id), '[]'::jsonb)
               from public.tasks t where t.project_id = p.id))
   from public.projects p where p.id = pid
@@ -668,7 +681,12 @@ end $$;
 -- ---------------------------------------------------------------------------------------------
 -- Commentaires de tâche ----------------------------------------------------------------------------------
 
-create or replace function public.add_comment(p_task uuid, p_body text)
+-- Ancienne signature (sans blocage) : remplacée par la version à 3 paramètres
+drop function if exists public.add_comment(uuid, text);
+
+-- p_block = true : le commentaire explique pourquoi la tâche est bloquée ; elle le reste jusqu'à unblock_task.
+-- Un seul blocage à la fois : un nouveau blocage remplace le précédent.
+create or replace function public.add_comment(p_task uuid, p_body text, p_block boolean default false)
 returns jsonb language plpgsql volatile security definer set search_path = '' as $$
 declare u uuid := public._me(); t public.tasks; b text; cid bigint;
 begin
@@ -683,8 +701,73 @@ begin
   if (select count(*) from public.task_comments where task_id = p_task) >= 100 then
     raise exception 'Limite de commentaires atteinte pour cette tâche' using errcode = 'P0001';
   end if;
-  insert into public.task_comments (task_id, project_id, user_id, body) values (p_task, t.project_id, u, b) returning id into cid;
+  insert into public.task_comments (task_id, project_id, user_id, body, is_block)
+    values (p_task, t.project_id, u, b, coalesce(p_block, false)) returning id into cid;
+  if coalesce(p_block, false) then
+    perform public._lock_project(t.project_id, u);
+    update public.tasks set blocked_comment = cid where id = p_task;
+    perform public._touch(t.project_id);
+  end if;
   return jsonb_build_object('status', 'ok', 'id', cid);
+end $$;
+
+-- Modification du texte d'un commentaire : son auteur seulement
+create or replace function public.edit_comment(p_comment bigint, p_body text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare u uuid := public._me(); c public.task_comments; b text;
+begin
+  select * into c from public.task_comments where id = p_comment;
+  if not found or not exists (select 1 from public.members where project_id = c.project_id and user_id = u) then
+    raise exception 'Commentaire introuvable' using errcode = 'P0001';
+  end if;
+  if c.user_id is distinct from u then
+    raise exception 'Seul l''auteur peut modifier son commentaire' using errcode = 'P0001';
+  end if;
+  b := public._txt(to_jsonb(p_body), 1000, true);
+  perform public._lock_project(c.project_id, u);
+  update public.task_comments set body = b, edited_at = now() where id = p_comment;
+  if exists (select 1 from public.tasks where id = c.task_id and blocked_comment = p_comment) then
+    perform public._touch(c.project_id);   -- le motif de blocage est affiché sur la tâche
+  end if;
+  return jsonb_build_object('status', 'ok');
+end $$;
+
+-- Suppression d'un commentaire : son auteur seulement. Supprimer le commentaire de blocage débloque la tâche.
+create or replace function public.delete_comment(p_comment bigint)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare u uuid := public._me(); c public.task_comments;
+begin
+  select * into c from public.task_comments where id = p_comment;
+  if not found or not exists (select 1 from public.members where project_id = c.project_id and user_id = u) then
+    raise exception 'Commentaire introuvable' using errcode = 'P0001';
+  end if;
+  if c.user_id is distinct from u then
+    raise exception 'Seul l''auteur peut supprimer son commentaire' using errcode = 'P0001';
+  end if;
+  perform public._lock_project(c.project_id, u);
+  delete from public.task_comments where id = p_comment;
+  if exists (select 1 from public.tasks where id = c.task_id and blocked_comment = p_comment) then
+    update public.tasks set blocked_comment = null where id = c.task_id;
+    perform public._touch(c.project_id);
+  end if;
+  return jsonb_build_object('status', 'ok');
+end $$;
+
+-- Déblocage d'une tâche : tout membre du projet (le commentaire de blocage reste dans l'historique)
+create or replace function public.unblock_task(p_task uuid)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare u uuid := public._me(); t public.tasks;
+begin
+  select * into t from public.tasks where id = p_task;
+  if not found or not exists (select 1 from public.members where project_id = t.project_id and user_id = u) then
+    raise exception 'Tâche introuvable' using errcode = 'P0001';
+  end if;
+  perform public._lock_project(t.project_id, u);
+  if t.blocked_comment is not null then
+    update public.tasks set blocked_comment = null where id = p_task;
+    perform public._touch(t.project_id);
+  end if;
+  return jsonb_build_object('status', 'ok');
 end $$;
 
 create or replace function public.list_comments(p_task uuid)
@@ -697,7 +780,8 @@ begin
   end if;
   return coalesce((
     select jsonb_agg(jsonb_build_object('id', c.id, 'user_id', c.user_id, 'pseudo', pr.pseudo, 'icon', pr.icon,
-                                        'body', c.body, 'created_at', c.created_at) order by c.id)
+                                        'body', c.body, 'created_at', c.created_at, 'edited_at', c.edited_at,
+                                        'is_block', c.is_block, 'active_block', coalesce(c.id = t.blocked_comment, false)) order by c.id)
     from public.task_comments c left join public.profiles pr on pr.id = c.user_id
     where c.task_id = p_task), '[]'::jsonb);
 end $$;
@@ -725,6 +809,9 @@ grant execute on function
   public.delete_task(uuid, int, boolean),
   public.post_message(uuid, text, text),
   public.chat_poll(uuid, bigint),
-  public.add_comment(uuid, text),
+  public.add_comment(uuid, text, boolean),
+  public.edit_comment(bigint, text),
+  public.delete_comment(bigint),
+  public.unblock_task(uuid),
   public.list_comments(uuid)
 to authenticated;

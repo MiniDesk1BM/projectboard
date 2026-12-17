@@ -197,6 +197,24 @@ try {
   await assert.rejects(C.store.listComments(tid), (e) => e.kind === 'rejected', 'un non-membre ne lit rien');
   console.log('ok  commentaires de tâche : envoi, lecture par un autre membre, vide refusé, non-membre refusé');
 
+  // --- Commentaires : modification, suppression, blocage ---------------------------------------------------------
+  const mine = (await B.store.listComments(tid)).find((x) => x.body === 'Merci A');
+  await assert.rejects(A.store.editComment(mine.id, 'détourné'), (e) => e.kind === 'rejected', 'on ne modifie pas le commentaire d\'un autre');
+  await assert.rejects(A.store.deleteComment(mine.id), (e) => e.kind === 'rejected', 'on ne supprime pas le commentaire d\'un autre');
+  await B.store.editComment(mine.id, 'Merci A !');
+  assert.equal((await A.store.listComments(tid)).find((x) => x.id === mine.id).body, 'Merci A !');
+  await A.store.addComment(tid, 'Bloqué : attente du client', true);
+  await A.store.syncNow(); await B.store.syncNow();
+  assert.equal(task(A, pid, tid).blocked.body, 'Bloqué : attente du client', 'le blocage est visible chez son auteur');
+  assert.equal(task(B, pid, tid).blocked.body, 'Bloqué : attente du client', 'et chez les autres membres');
+  await B.store.unblockTask(tid);
+  await A.store.syncNow(); await B.store.syncNow();
+  assert.equal(task(A, pid, tid).blocked, null); assert.equal(task(B, pid, tid).blocked, null);
+  await B.store.deleteComment(mine.id);
+  assert.equal((await A.store.listComments(tid)).some((x) => x.id === mine.id), false);
+  console.log('ok  commentaires : modification et suppression par l\'auteur seulement, blocage visible chez tous, déblocage');
+
+
 
   // --- Session expirée ou refusée (en dernier : révoque les jetons de tout le serveur) -----------------------------
   srv.expireTokens();

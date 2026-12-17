@@ -35,7 +35,8 @@ const uuid = () => crypto.randomUUID();
     delete_project: ['uuid'], set_member_role: ['uuid', 'uuid', 'text'], remove_member: ['uuid', 'uuid'], leave_project: ['uuid'],
     create_invite: ['uuid', 'text', 'int'], list_invites: ['uuid'], revoke_invite: ['uuid'], redeem_invite: ['text'],
     create_task: ['uuid', 'uuid', 'jsonb'], update_task: ['uuid', 'int', 'jsonb', 'boolean'], delete_task: ['uuid', 'int', 'boolean'],
-    post_message: ['uuid', 'text', 'text'], chat_poll: ['uuid', 'bigint'], add_comment: ['uuid', 'text'], list_comments: ['uuid'],
+    post_message: ['uuid', 'text', 'text'], chat_poll: ['uuid', 'bigint'], add_comment: ['uuid', 'text', 'boolean'], list_comments: ['uuid'],
+    edit_comment: ['bigint', 'text'], delete_comment: ['bigint'], unblock_task: ['uuid'],
   };
 
   /** Appelle une fonction d'API en tant qu'utilisateur « uid » (rôle authenticated, comme le navigateur). */
@@ -249,8 +250,8 @@ const uuid = () => crypto.randomUUID();
   console.log('ok  discussion : réservée aux membres, GIF Giphy HTTPS seulement, longueur, limite de débit');
 
   // --- Commentaires de tâche ------------------------------------------------------------------------------------
-  await call(A, 'add_comment', t1, 'Premier commentaire');
-  await call(B, 'add_comment', t1, '<b>texte brut</b> de B');
+  await call(A, 'add_comment', t1, 'Premier commentaire', false);
+  await call(B, 'add_comment', t1, '<b>texte brut</b> de B', false);
   const cl = await call(A, 'list_comments', t1);
   assert.equal(cl.length, 2); assert.equal(cl[0].body, 'Premier commentaire'); assert.equal(cl[1].body, '<b>texte brut</b> de B');
   assert.ok(cl[0].pseudo && cl[0].icon && cl[0].user_id === A, 'auteur identifié par pseudo et icône');
@@ -270,6 +271,50 @@ const uuid = () => crypto.randomUUID();
   await call(A, 'create_task', pid, tEph, { title: 'Éphémère' });
   await call(A, 'add_comment', tEph, 'sera supprimé avec la tâche');
   await call(A, 'delete_task', tEph, 1, true);
+
+  // --- Commentaires : modification / suppression par l'auteur, blocage et déblocage de la tâche -------------------
+  const tB = uuid();
+  await call(A, 'create_task', pid, tB, { title: 'À débloquer' });
+  const blockedOf = async () => (await call(A, 'sync', {})).projects.find((x) => x.id === pid).tasks.find((x) => x.id === tB).blocked;
+  assert.equal(await blockedOf(), null, 'une tâche neuve n\'est pas bloquée');
+  const rb = await call(B, 'add_comment', tB, 'Attend la maquette', true);
+  assert.equal((await blockedOf()).body, 'Attend la maquette', 'le motif du blocage est porté par la tâche');
+  assert.equal((await blockedOf()).user_id, B);
+  let lb = await call(A, 'list_comments', tB);
+  assert.equal(lb[0].is_block, true); assert.equal(lb[0].active_block, true); assert.equal(lb[0].edited_at, null);
+  await fails(call(A, 'edit_comment', rb.id, 'pris en main'), /Seul l.auteur peut modifier/);
+  await fails(call(A, 'delete_comment', rb.id), /Seul l.auteur peut supprimer/);
+  await fails(call(D, 'edit_comment', rb.id, 'intrus'), /Commentaire introuvable/);
+  await fails(call(D, 'delete_comment', rb.id), /Commentaire introuvable/);
+  await fails(call(D, 'unblock_task', tB), /Tâche introuvable/);
+  await fails(call(B, 'edit_comment', rb.id, '  '), /obligatoire/);
+  await fails(call(B, 'edit_comment', rb.id, 'x'.repeat(1001)), /trop long/);
+  await fails(call(B, 'edit_comment', 999999, 'fantôme'), /Commentaire introuvable/);
+  await call(B, 'edit_comment', rb.id, 'Attend la maquette v2');
+  assert.equal((await blockedOf()).body, 'Attend la maquette v2', 'modifier le motif met la tâche à jour');
+  lb = await call(A, 'list_comments', tB);
+  assert.equal(lb[0].body, 'Attend la maquette v2'); assert.ok(lb[0].edited_at, 'modification signalée');
+  await call(A, 'unblock_task', tB);                       // n'importe quel membre peut débloquer
+  assert.equal(await blockedOf(), null);
+  lb = await call(A, 'list_comments', tB);
+  assert.equal(lb.length, 1, 'le commentaire de blocage reste dans l\'historique');
+  assert.equal(lb[0].is_block, true); assert.equal(lb[0].active_block, false);
+  await call(A, 'unblock_task', tB);                       // sans effet si déjà débloquée
+  const cb2 = await call(B, 'add_comment', tB, 'Second blocage', true);
+  const cb3 = await call(B, 'add_comment', tB, 'Troisième blocage', true);
+  lb = await call(A, 'list_comments', tB);
+  assert.deepEqual(lb.filter((c) => c.active_block).map((c) => c.id), [cb3.id], 'un seul blocage actif : le dernier');
+  await call(B, 'delete_comment', cb3.id);                  // supprimer le commentaire de blocage débloque la tâche
+  assert.equal(await blockedOf(), null);
+  await fails(call(A, 'delete_comment', cb2.id), /Seul l.auteur peut supprimer/);
+  const ca = await call(A, 'add_comment', tB, 'Commentaire de A', false);
+  await fails(call(B, 'edit_comment', ca.id, 'détourné'), /Seul l.auteur peut modifier/);
+  await fails(call(B, 'delete_comment', ca.id), /Seul l.auteur peut supprimer/);
+  await call(A, 'delete_comment', ca.id);
+  lb = await call(A, 'list_comments', tB);
+  assert.deepEqual(lb.map((c) => c.id), [rb.id, cb2.id], 'seuls les commentaires supprimés disparaissent');
+  console.log('ok  commentaires : modification et suppression réservées à l\'auteur, blocage de tâche avec motif, déblocage par tout membre');
+
   assert.equal((await db.query(`select count(*)::int n from public.task_comments where task_id = $1`, [tEph])).rows[0].n, 0, 'commentaires supprimés avec leur tâche');
   console.log('ok  commentaires de tâche : réservés aux membres, texte brut, vides et trop longs refusés, plafond par tâche');
 

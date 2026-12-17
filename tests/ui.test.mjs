@@ -266,8 +266,41 @@ try {
   await B.type(`${modal} textarea[aria-label="Nouveau commentaire"]`, 'Reçu');
   await B.click('#btn-comment');
   await B.until(`document.querySelectorAll('${modal} .comment').length === 2`, 'réponse de B affichée');
-  await B.clickText('Annuler');
   console.log('ok  commentaires de tâche : ajout, texte brut (HTML non interprété), lisibles et remplissables par l\'autre membre');
+
+  /* --- Modification et suppression (auteur seulement), blocage et déblocage --- */
+  assert.equal(await B.ev(`document.querySelectorAll('${modal} .c-edit').length`), 1, 'B ne peut modifier que son propre commentaire');
+  assert.equal(await B.ev(`document.querySelectorAll('${modal} .c-del').length`), 1, 'B ne peut supprimer que son propre commentaire');
+  await B.click(`${modal} .c-edit`);
+  await B.type(`${modal} .c-input`, 'Reçu, merci');
+  await B.click(`${modal} .c-save`);
+  await B.until(`[...document.querySelectorAll('${modal} .comment')].some((e) => e.querySelector('.chat-text').textContent === 'Reçu, merci' && e.textContent.includes('modifié'))`, 'commentaire modifié, avec la mention « modifié »');
+  await B.type(`${modal} textarea[aria-label="Nouveau commentaire"]`, 'Bloquée : en attente du <i>client</i>');
+  await B.click('#comment-block');
+  await B.click('#btn-comment');
+  await B.until(`document.querySelector('${modal} .block-banner:not([hidden])')`, 'bandeau de blocage affiché chez B');
+  assert.match(await B.ev(`document.querySelector('${modal} .block-banner').innerText`), /en attente du <i>client<\/i>/);
+  assert.equal(await B.ev(`document.querySelectorAll('${modal} .block-banner i').length`), 0, 'motif affiché en texte brut');
+  await B.shot('12-blocage');
+  await B.clickText('Annuler');
+  await A.until(`document.querySelector('.kcard.is-blocked .chip-blocked')`, 'carte « Bloquée » chez A à la synchronisation suivante', 20000);
+  assert.equal(await A.ev(`document.querySelectorAll('.kcard.is-blocked').length`), 1);
+  await A.click('.kcard.is-blocked');
+  await A.until(`document.querySelector('${modal} .block-banner:not([hidden])')`, 'bandeau de blocage chez A');
+  assert.equal(await A.ev(`document.querySelectorAll('${modal} .c-edit').length`), 1, 'A ne peut modifier que son propre commentaire');
+  await A.click(`${modal} #btn-unblock`);
+  await A.until(`document.querySelector('${modal} .block-banner').hidden === true`, 'tâche débloquée');
+  await A.clickText('Annuler');
+  await A.until(`document.querySelectorAll('.kcard.is-blocked').length === 0`, 'carte débloquée chez A');
+  await B.ev(`window.confirm = () => true`);
+  await B.ev(`(() => { [...document.querySelectorAll('.kcard')].find((e) => e.querySelector('.title').textContent === ${JSON.stringify(cardTitle)}).click(); return true; })()`);
+  await B.until(`document.querySelectorAll('${modal} .comment').length === 3`, 'trois commentaires chez B');
+  await B.until(`document.querySelectorAll('${modal} .block-banner:not([hidden])').length === 0`, 'plus de blocage chez B');
+  assert.equal(await B.ev(`document.querySelectorAll('${modal} .comment .chip-blocked').length`), 1, 'le commentaire de blocage reste dans l\'historique, marqué « levé »');
+  await B.click(`${modal} .c-del`);
+  await B.until(`document.querySelectorAll('${modal} .comment').length === 2`, 'un commentaire supprimé');
+  await B.clickText('Annuler');
+  console.log('ok  commentaires : modification et suppression par l\'auteur, blocage avec motif visible chez l\'autre membre, déblocage');
 
 
 

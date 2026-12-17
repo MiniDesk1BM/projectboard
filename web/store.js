@@ -100,7 +100,7 @@ export function createStore({
       projects.set(pid, {
         id: pid, ownerId: p.owner_id, data: { ...p.data }, version: p.version, createdAt: p.created_at, pending: false,
         members: p.members.map((m) => ({ userId: m.user_id, role: m.role, pseudo: m.pseudo, icon: m.icon })),
-        tasks: new Map(p.tasks.map((t) => [t.id, { id: t.id, version: t.version, data: { ...t.data }, createdAt: t.created_at, pending: false }])),
+        tasks: new Map(p.tasks.map((t) => [t.id, { id: t.id, version: t.version, data: { ...t.data }, createdAt: t.created_at, pending: false, blocked: t.blocked || null }])),
       });
     }
     for (const op of S.outbox) {
@@ -130,7 +130,7 @@ export function createStore({
         for (const m of p.members) users[m.userId] = { id: m.userId, pseudo: m.pseudo, icon: m.icon };
         const tasks = [...p.tasks.values()]
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
-          .map((t) => ({ id: t.id, version: t.version, pending: t.pending, createdAt: t.createdAt, ...t.data }));
+          .map((t) => ({ id: t.id, version: t.version, pending: t.pending, createdAt: t.createdAt, blocked: t.blocked || null, ...t.data }));
         return { id: p.id, ownerId: p.ownerId, version: p.version, pending: p.pending, createdAt: p.createdAt, ...p.data, members: p.members, tasks };
       });
     for (const c of S.chats.values()) for (const m of c.msgs) if (m.user_id && !users[m.user_id]) users[m.user_id] = { id: m.user_id, pseudo: m.pseudo || 'Inconnu', icon: m.icon || '❔' };
@@ -457,9 +457,16 @@ export function createStore({
     return pollChat(pid);
   }
 
-  /* ---------- Commentaires de tâche (appels directs, jamais en file d'envoi : un commentaire n'est pas modifiable) ---------- */
+  /* ---------- Commentaires de tâche (appels directs, jamais en file d'envoi). Un blocage change l'état de la tâche : resynchronisation. ---------- */
   const listComments = (tid) => exclusive(() => api.rpc('list_comments', { p_task: tid }));
-  const addComment = (tid, body) => exclusive(() => api.rpc('add_comment', { p_task: tid, p_body: body }));
+  const addComment = async (tid, body, block = false) => {
+    const r = await exclusive(() => api.rpc('add_comment', { p_task: tid, p_body: body, p_block: Boolean(block) }));
+    if (block) syncNow();
+    return r;
+  };
+  const editComment = (cid, body) => direct('edit_comment', { p_comment: cid, p_body: body });
+  const deleteComment = (cid) => direct('delete_comment', { p_comment: cid });
+  const unblockTask = (tid) => direct('unblock_task', { p_task: tid });
 
   /* ---------- Cycle de vie ---------- */
   function start() {
@@ -490,7 +497,7 @@ export function createStore({
     start, stop, setActive, flush, syncNow, view, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
     chatMessages: (pid) => (S.chats.has(pid) ? S.chats.get(pid).msgs.slice() : []),
     createProject, updateProject, deleteProject, createTask, updateTask, deleteTask, resolveConflict,
-    redeemInvite, pollChat, postMessage, listComments, addComment,
+    redeemInvite, pollChat, postMessage, listComments, addComment, editComment, deleteComment, unblockTask,
     createInvite: (pid, role, days) => direct('create_invite', { p_project: pid, p_role: role || '', p_days: days || 7 }, { resync: false }),
     listInvites: (pid) => direct('list_invites', { p_project: pid }, { resync: false }),
     revokeInvite: (iid) => direct('revoke_invite', { p_invite: iid }, { resync: false }),

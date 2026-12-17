@@ -508,7 +508,7 @@ function renderBoard(p) {
 function taskCard(p, t) {
   const overdue = isOverdue(t);
   const el = h('div', {
-    class: 'kcard cat-bd-' + t.category + (t.pending ? ' pending' : ''), draggable: 'true', tabindex: 0, 'data-task': t.id,
+    class: 'kcard cat-bd-' + t.category + (t.pending ? ' pending' : '') + (t.blocked ? ' is-blocked' : ''), draggable: 'true', tabindex: 0, 'data-task': t.id,
     onclick: () => openTask(p, t),
     onkeydown: (e) => { if (e.key === 'Enter') openTask(p, t); },
     ondragstart: (e) => {
@@ -520,6 +520,7 @@ function taskCard(p, t) {
     ondragend: () => { drag = null; el.classList.remove('dragging'); render(true); },
   },
     h('span', { class: 'chip cat-' + t.category }, CATEGORIES[t.category]),
+    t.blocked ? h('span', { class: 'chip chip-blocked', title: t.blocked.body }, 'Bloquée') : null,
     h('div', { class: 'title' }, t.title),
     h('div', { class: 'foot' },
       t.due ? h('span', { class: overdue ? 'overdue' : '' }, `Échéance ${fmtDate(t.due)}`) : null,
@@ -527,19 +528,55 @@ function taskCard(p, t) {
   return el;
 }
 
-/* Commentaires d'une tâche : liste + saisie. Appels directs (réseau requis) ; tout est affiché comme du texte. */
+/* Commentaires d'une tâche : liste + saisie. Appels directs (réseau requis) ; tout est affiché comme du texte.
+   Un commentaire peut signaler un blocage (visible sur la tâche jusqu'au déblocage). Modifier / supprimer : auteur seulement. */
 function commentsSection(t) {
   const list = h('div', { class: 'comments' });
+  const banner = h('div', { class: 'block-banner', hidden: true, role: 'status' });
   const box = h('textarea', { maxlength: 1000, rows: 2, placeholder: 'Écrire un commentaire…', 'aria-label': 'Nouveau commentaire' });
+  const blockBox = h('input', { type: 'checkbox', id: 'comment-block' });
   const send = h('button', { class: 'btn btn-primary btn-sm', type: 'button', id: 'btn-comment' }, 'Commenter');
+  const act = async (fn) => { try { await fn(); await load(); } catch (e) { fail(e); } };
+  const unblock = () => act(() => store.unblockTask(t.id));
+  const whenOf = (iso) => new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+  const row = (c) => {
+    const u = { id: c.user_id, pseudo: c.pseudo || 'Inconnu', icon: c.icon || '❔' };
+    const mine = Boolean(S.v.me && c.user_id === S.v.me.id);
+    const text = h('div', { class: 'chat-text' }, c.body);
+    const tools = h('div', { class: 'comment-tools' });
+    const edit = () => {
+      const ta = h('textarea', { maxlength: 1000, rows: 2, value: c.body, class: 'c-input', 'aria-label': 'Modifier le commentaire' });
+      const ok = h('button', { class: 'btn btn-primary btn-sm c-save', type: 'button' }, 'Enregistrer');
+      ok.addEventListener('click', () => {
+        const body = ta.value.trim();
+        if (body) act(() => store.editComment(c.id, body));
+      });
+      text.replaceChildren(ta, h('div', { class: 'comment-tools' }, ok,
+        h('button', { class: 'btn btn-ghost btn-sm c-cancel', type: 'button', onclick: () => text.replaceChildren(c.body) }, 'Annuler')));
+    };
+    if (mine) {
+      tools.append(
+        h('button', { class: 'btn btn-ghost btn-sm c-edit', type: 'button', onclick: edit }, 'Modifier'),
+        h('button', {
+          class: 'btn btn-ghost btn-sm c-del', type: 'button',
+          onclick: () => { if (window.confirm(c.active_block ? 'Supprimer ce commentaire ? La tâche sera débloquée.' : 'Supprimer ce commentaire ?')) act(() => store.deleteComment(c.id)); },
+        }, 'Supprimer'));
+    }
+    return h('div', { class: 'comment' + (c.active_block ? ' is-block' : '') },
+      h('div', { class: 'chat-meta' }, userIcon(u), h('strong', {}, u.pseudo), h('span', {}, whenOf(c.created_at) + (c.edited_at ? ' · modifié' : '')),
+        c.is_block ? h('span', { class: 'chip chip-blocked' }, c.active_block ? 'Blocage en cours' : 'Blocage levé') : null),
+      text, tools.childNodes.length ? tools : null);
+  };
+
   const draw = (rows) => {
-    list.replaceChildren(...(rows.length ? rows.map((c) => {
-      const u = { id: c.user_id, pseudo: c.pseudo || 'Inconnu', icon: c.icon || '❔' };
-      const when = new Date(c.created_at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-      return h('div', { class: 'comment' },
-        h('div', { class: 'chat-meta' }, userIcon(u), h('strong', {}, u.pseudo), h('span', {}, when)),
-        h('div', { class: 'chat-text' }, c.body));
-    }) : [h('div', { class: 'hint' }, 'Aucun commentaire.')]));
+    const active = rows.find((c) => c.active_block);
+    banner.hidden = !active;
+    banner.replaceChildren(...(active ? [
+      h('strong', {}, 'Tâche bloquée'), h('div', { class: 'block-why' }, active.body),
+      h('button', { class: 'btn btn-ghost btn-sm', type: 'button', id: 'btn-unblock', onclick: unblock }, 'Débloquer'),
+    ] : []));
+    list.replaceChildren(...(rows.length ? rows.map(row) : [h('div', { class: 'hint' }, 'Aucun commentaire.')]));
     list.scrollTop = list.scrollHeight;
   };
   const load = () => store.listComments(t.id).then(draw, (e) => {
@@ -549,13 +586,14 @@ function commentsSection(t) {
     const body = box.value.trim();
     if (!body) return;
     send.disabled = true;
-    try { await store.addComment(t.id, body); box.value = ''; await load(); } catch (e) { fail(e); }
+    try { await store.addComment(t.id, body, blockBox.checked); box.value = ''; blockBox.checked = false; await load(); } catch (e) { fail(e); }
     send.disabled = false;
   });
   if (t.pending) list.append(h('div', { class: 'hint' }, 'Tâche en cours d’enregistrement : les commentaires seront disponibles dans un instant.'));
   else { list.append(h('div', { class: 'hint' }, 'Chargement…')); load(); }
-  return h('div', { class: 'comments-box' }, h('label', {}, 'Commentaires'), list, box,
-    h('div', { class: 'modal-actions comment-actions' }, send));
+  return h('div', { class: 'comments-box' }, h('label', {}, 'Commentaires'), banner, list, box,
+    h('div', { class: 'modal-actions comment-actions' },
+      h('label', { class: 'block-check spacer' }, blockBox, 'Signaler un blocage (ce commentaire en donne la raison)'), send));
 }
 
 function openTask(p, t, presetStatus) {
