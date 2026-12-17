@@ -88,6 +88,17 @@ async function person(name) {
     clickText: (txt, scope = 'button') => P.ev(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(scope)})].find((x) => x.textContent.trim() === ${JSON.stringify(txt)} && !x.disabled); if (!e) throw new Error('bouton introuvable: ' + ${JSON.stringify(txt)}); e.click(); return true; })()`),
     type: (sel, v) => P.ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('introuvable: ' + ${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`),
     text: () => P.ev('document.body.innerText'),
+    /** Vraie frappe (geste utilisateur) : { Tab: 9, Escape: 27 }. */
+    async press(key, shift = false) {
+      const code = { Tab: 9, Escape: 27 }[key];
+      const p = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers: shift ? 8 : 0 };
+      await s('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...p });
+      await s('Input.dispatchKeyEvent', { type: 'keyUp', ...p });
+    },
+    async viewport(width, height, mobile) {
+      await s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+      await s('Emulation.setTouchEmulationEnabled', mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });   // écran tactile : (pointer: coarse)
+    },
     async shot(label) {
       const r = await s('Page.captureScreenshot', { format: 'png' });
       const f = path.join(shotDir, `${label}.png`);
@@ -338,6 +349,57 @@ try {
   assert.ok(exported.members.length === 2);
   assert.match(await A.ev(`window.__download`), /^refonte-du-site-\d{4}-\d{2}-\d{2}\.json$/);
   console.log('ok  recherche, filtre « Mes tâches », compteur de retard, export JSON du projet');
+
+  /* --- Mobile (375 px) : pas de défilement horizontal, cibles tactiles de 44 px, fenêtre plein écran, focus piégé, champs étiquetés --- */
+  await A.viewport(375, 740, true);
+  await A.until(`window.innerWidth === 375`, 'fenêtre mobile');
+  const overflow = () => A.ev(`document.documentElement.scrollWidth - window.innerWidth`);
+  assert.ok(await overflow() <= 0, `aucun défilement horizontal de la page sur le tableau (débord : ${await overflow()} px)`);
+  assert.equal(await A.ev(`getComputedStyle(document.querySelector('.board')).gridTemplateColumns.split(' ').length`), 1, 'colonnes empilées');
+  const small = await A.ev(`[...document.querySelectorAll('button:not([hidden]), .kcard, input, select')].filter((e) => e.offsetParent !== null && e.getBoundingClientRect().height < 43).map((e) => e.className || e.tagName)`);
+  assert.deepEqual(small, [], `cibles tactiles de moins de 44 px : ${small}`);
+  assert.equal(await A.ev(`document.querySelectorAll('.kcard[aria-label][role=button]').length === document.querySelectorAll('.kcard').length`), true, 'chaque carte a un nom accessible');
+  assert.equal(await A.ev(`document.querySelectorAll('.column h2').length`), 3, 'colonnes titrées');
+  assert.equal(await A.ev(`document.querySelectorAll('.tab[aria-current=page]').length`), 1, 'onglet courant annoncé');
+  assert.equal(await A.ev(`document.querySelector('.pname') ? getComputedStyle(document.querySelector('.pname')).width : '1px'`), '1px', 'pseudos de présence masqués visuellement mais conservés');
+  await A.shot('13-mobile-tableau');
+  await A.ev(`(() => { const e = document.querySelector('.kcard'); e.focus(); e.click(); return true; })()`);   // comme un utilisateur : la carte a le focus quand on l'active
+  await A.until(`document.querySelector('${modal}')`, 'fenêtre de tâche mobile');
+  assert.equal(await A.ev(`Math.round(document.querySelector('${modal}').getBoundingClientRect().width)`), 375, 'fenêtre plein écran');
+  assert.equal(await A.ev(`document.querySelector('${modal}').getAttribute('aria-labelledby')`), 'modal-title', 'fenêtre nommée par son titre');
+  assert.equal(await A.ev(`document.activeElement === document.querySelector('${modal}')`), true, 'le focus est dans la fenêtre, sans ouvrir le clavier');
+  assert.equal(await A.ev(`[...document.querySelectorAll('${modal} input[type=text], ${modal} textarea:not([aria-label]), ${modal} select, ${modal} input[type=date]')].every((e) => e.labels && e.labels.length === 1)`), true, 'chaque champ a une étiquette liée');
+  assert.equal(await A.ev(`(() => { const b = document.querySelector('${modal} > .modal-actions'); const r = b.getBoundingClientRect(); return r.bottom <= window.innerHeight + 1; })()`), true, 'boutons d’action visibles sans défiler');
+  assert.ok(await overflow() <= 0, 'aucun débord horizontal avec la fenêtre ouverte');
+  await A.shot('14-mobile-tache');
+  // Tab boucle dans la fenêtre : depuis le dernier élément on revient au premier, Maj+Tab fait l'inverse.
+  await A.ev(`(() => { const items = [...document.querySelectorAll('${modal} a[href], ${modal} button:not([disabled]), ${modal} input:not([disabled]), ${modal} select:not([disabled]), ${modal} textarea:not([disabled])')].filter((x) => x.offsetParent !== null); window.__first = items[0]; window.__last = items[items.length - 1]; window.__last.focus(); return true; })()`);
+  await A.press('Tab');
+  assert.equal(await A.ev(`document.activeElement === window.__first`), true, 'Tab depuis le dernier élément revient au premier');
+  await A.press('Tab', true);
+  assert.equal(await A.ev(`document.activeElement === window.__last`), true, 'Maj+Tab depuis le premier élément va au dernier');
+  await A.press('Escape');
+  await A.until(`document.querySelector('.overlay').hidden`, 'Échap ferme la fenêtre');
+  assert.equal(await A.ev(`document.activeElement && document.activeElement.classList.contains('kcard')`), true, 'le focus revient sur la carte qui a ouvert la fenêtre');
+  await A.clickText('Planning');
+  await A.until(`document.querySelector('.gantt')`, 'planning mobile');
+  assert.ok(await overflow() <= 0, 'le planning défile dans son cadre, pas dans la page');
+  assert.equal(await A.ev(`document.querySelector('.gantt-wrap').getAttribute('tabindex')`), '0', 'planning atteignable au clavier');
+  assert.equal(await A.ev(`[...document.querySelectorAll('.g-bar')].every((b) => b.getAttribute('aria-label'))`), true, 'barres du planning nommées');
+  await A.shot('15-mobile-planning');
+  await A.clickText('Équipe');
+  await A.until(`document.querySelector('.member-row')`, 'équipe mobile');
+  assert.ok(await overflow() <= 0, 'équipe sans débord horizontal');
+  await A.shot('16-mobile-equipe');
+  if ((await A.ev(`document.querySelector('.chat-head').getAttribute('aria-expanded')`)) !== 'true') await A.click('.chat-head');   // déjà ouverte par un scénario précédent
+  await A.until(`document.querySelector('.chat-body:not([hidden])')`, 'discussion ouverte');
+  assert.ok(await overflow() <= 0, 'discussion sans débord horizontal');
+  assert.equal(await A.ev(`document.querySelector('.chat-head').getAttribute('aria-expanded')`), 'true');
+  await A.shot('17-mobile-discussion');
+  await A.click('.chat-head');
+  await A.viewport(1280, 900, false);
+  await A.clickText('Tâches');
+  console.log('ok  mobile 375 px : pas de débord, cibles de 44 px, fenêtre plein écran, focus piégé et restitué, champs étiquetés, planning accessible');
 
 
   /* --- Retrait du membre --- */

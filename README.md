@@ -10,6 +10,7 @@ Site statique hébergé sur **GitHub Pages**, données dans **Supabase** (offre 
 - **Aucun compte à créer.** Chaque appareil reçoit une identité anonyme et un pseudo animalier aléatoire avec son icône (ex. 🐯 TigHipPaon).
 - **Sauvegarde fiable.** Chaque modification apparaît immédiatement, puis est enregistrée en arrière-plan. L'indicateur en haut affiche « Enregistré », « Enregistrement… » ou « Hors ligne ». Hors connexion, les modifications sont gardées dans le navigateur (même après rechargement) et envoyées au retour du réseau, sans doublon.
 - **Modifications simultanées.** Si deux personnes modifient des champs différents d'une même tâche, tout est fusionné automatiquement. Si elles modifient le **même** champ, rien n'est écrasé : chacun voit les deux valeurs et choisit « garder la mienne » ou « garder celle de l'autre ».
+- **Utilisable sur mobile et au clavier.** Mise en page testée à 375 px (pas de défilement horizontal, cibles tactiles de 44 px, fenêtres plein écran avec boutons toujours visibles, zones sûres des écrans à encoche), navigation complète au clavier (lien d'évitement, focus piégé dans les fenêtres et rendu à la fermeture), champs étiquetés, état des tâches et du planning annoncés aux lecteurs d'écran, animations réduites si le système le demande.
 - **Mise à jour des écrans** par interrogation toutes les 4 s (pas de temps réel instantané).
 
 ## Mise en route

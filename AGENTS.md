@@ -21,6 +21,7 @@ This file provides guidance to agents when working with code in this repository.
 
 ## Conventions non évidentes
 - Construire le DOM avec `h(tag, props, ...kids)` dans `app.js`, jamais `innerHTML`. La CSP (balise `<meta>` de `index.html`) interdit scripts et styles en ligne ; tout nouveau domaine appelé doit être ajouté à `connect-src` / `img-src`.
+- Accessibilité et mobile (testés à 375 px dans `tests/ui.test.mjs`) : champs créés avec `field(label, contrôle, aide)` (étiquette reliée par `for`/`id`) ; `userIcon(u, false)` quand le pseudo est écrit à côté (sinon lu deux fois) ; éléments cliquables non natifs = `role="button"` + `tabindex` + `onActivate` (Entrée et Espace) ; `openModal` nomme la fenêtre, piège Tab et rend le focus à la fermeture (le tableau est reconstruit à chaque synchronisation : le focus est retrouvé par `data-task` ou `id`). Après un re-rendu déclenché par un clic, redonner le focus avec `refocus()`. En CSS, cibles tactiles de 44 px et champs à 16 px sous 640 px ou écran tactile ; ne jamais masquer un texte utile par `display: none` (le lecteur d'écran ne le lirait plus), utiliser un masquage visuel.
 - Les identifiants de projet et de tâche sont générés par le client (`crypto.randomUUID`) pour rendre les créations idempotentes en cas de relance.
 - Équipe d'un projet : 1 à 10 membres, invitations en attente comprises ; le propriétaire ne peut ni être retiré ni quitter (il supprime le projet).
 - Messages, commentaires et journaux sont en français.

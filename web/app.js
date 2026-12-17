@@ -108,27 +108,62 @@ function toast(text) {
 function fail(e) { toast(e && e.message ? e.message : 'Opération impossible'); }
 
 /* ---------- Modale ---------- */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+let beforeModal = null;   // { el, key } : l'élément qui avait le focus à l'ouverture. Le tableau est reconstruit à chaque synchronisation : on le retrouve par sélecteur.
+const focusKey = (el) => (el && el.dataset && el.dataset.task ? `[data-task="${el.dataset.task}"]` : el && el.id ? `#${el.id}` : null);
 function openModal(content) {
-  overlay.replaceChildren(h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, content));
+  if (overlay.hidden) beforeModal = { el: document.activeElement, key: focusKey(document.activeElement) };
+  const dialog = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', tabindex: -1 }, content);
+  const heading = dialog.querySelector('h2');
+  if (heading) { heading.id = 'modal-title'; dialog.setAttribute('aria-labelledby', 'modal-title'); }
+  overlay.replaceChildren(dialog);
   overlay.hidden = false;
-  const first = overlay.querySelector('input, textarea, select');
-  if (first) first.focus();
+  // Écran tactile : ne pas faire surgir le clavier à l'ouverture, le focus va à la fenêtre elle-même.
+  const first = window.matchMedia('(pointer: coarse)').matches ? null : overlay.querySelector('input, textarea, select');
+  (first || dialog).focus({ preventScroll: true });
 }
 function closeModal() {
   overlay.hidden = true;
   overlay.replaceChildren();
+  if (beforeModal) {
+    const back = beforeModal.el && beforeModal.el.isConnected ? beforeModal.el : (beforeModal.key && document.querySelector(beforeModal.key));
+    if (back) back.focus({ preventScroll: true });
+  }
+  beforeModal = null;
 }
 overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeModal(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !overlay.hidden) closeModal(); });
+document.addEventListener('keydown', (e) => {
+  if (overlay.hidden) return;
+  if (e.key === 'Escape') { closeModal(); return; }
+  if (e.key !== 'Tab') return;
+  // Le focus reste dans la fenêtre ouverte (Tab et Maj+Tab bouclent).
+  const items = [...overlay.querySelectorAll(FOCUSABLE)].filter((x) => !x.hidden && x.offsetParent !== null);
+  if (!items.length) { e.preventDefault(); return; }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const a = document.activeElement;
+  if (e.shiftKey && (a === first || !overlay.contains(a) || a.classList.contains('modal'))) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && (a === last || !overlay.contains(a))) { e.preventDefault(); first.focus(); }
+});
 
 /* ---------- Composants partagés ---------- */
-function userIcon(u) {
-  const el = h('span', { class: 'uicon', title: u.pseudo }, u.icon);
+/* Icône d'utilisateur. « labelled » = false quand le pseudo est écrit juste à côté (sinon il serait lu deux fois). */
+function userIcon(u, labelled = true) {
+  const el = h('span', labelled ? { class: 'uicon', title: u.pseudo, role: 'img', 'aria-label': u.pseudo } : { class: 'uicon', title: u.pseudo, 'aria-hidden': 'true' }, u.icon);
   el.style.background = colorOf(u.id);
   return el;
 }
 const userIcons = (ids) => h('span', { class: 'avatars' }, ids.map((id) => userIcon(userOf(id))));
-const field = (label, control, hint) => h('div', {}, h('label', {}, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
+let fieldSeq = 0;
+/* Champ de formulaire : l'étiquette est reliée au contrôle (for/id) et l'aide lui est associée (aria-describedby). */
+function field(label, control, hint) {
+  if (!control.id) control.id = 'f' + (++fieldSeq);
+  const help = hint ? h('div', { class: 'hint', id: control.id + '-help' }, hint) : null;
+  if (help) control.setAttribute('aria-describedby', help.id);
+  return h('div', {}, h('label', { for: control.id }, label), control, help);
+}
+const onActivate = (fn) => (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); } };
+const refocus = (sel) => { const el = app.querySelector(sel); if (el) el.focus({ preventScroll: true }); };
 
 const isOverdue = (t) => Boolean(t.due && t.due < todayStr() && t.status !== 'done');
 function stats(p) {
@@ -141,10 +176,10 @@ function stats(p) {
   for (const c of Object.keys(CATEGORIES)) byCat[c] = count(p.tasks.filter((t) => t.category === c));
   return { all: count(p.tasks), byCat };
 }
-function bar(pct, cls = '') {
+function bar(pct, cls = '', label = 'Progression') {
   const inner = h('span');
   inner.style.width = pct + '%';
-  return h('div', { class: 'progress ' + cls, role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100 }, inner);
+  return h('div', { class: 'progress ' + cls, role: 'progressbar', 'aria-label': label, 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuetext': pct + ' %' }, inner);
 }
 function progressBlock(p) {
   const st = stats(p);
@@ -155,10 +190,10 @@ function progressBlock(p) {
         h('div', {}, h('strong', {}, 'Progression du projet'),
           ` – ${st.all.done}/${st.all.total} tâche(s) faite(s), ${st.all.doing} en cours, ${st.all.todo} à faire`,
           st.all.late ? h('span', { class: 'overdue' }, `, ${st.all.late} en retard`) : null),
-        bar(st.all.pct))),
+        bar(st.all.pct, '', 'Progression du projet'))),
     h('div', { class: 'prog-cats' }, Object.entries(CATEGORIES).map(([k, label]) => h('div', { class: 'prog-cat' },
       h('div', { class: 'meta' }, h('span', {}, h('span', { class: 'dot cat-' + k }), label), h('span', {}, `${st.byCat[k].done}/${st.byCat[k].total} · ${st.byCat[k].pct}%`)),
-      bar(st.byCat[k].pct, 'cat-' + k)))));
+      bar(st.byCat[k].pct, 'cat-' + k, `Progression ${label}`)))));
 }
 
 /* ---------- Barre du haut : présence, état d'enregistrement, bandeaux ---------- */
@@ -169,7 +204,7 @@ function renderPresence() {
   else if (S.v.me && !ids.includes(S.v.me.id)) ids.unshift(S.v.me.id);
   presenceEl.replaceChildren(...ids.map((id) => {
     const u = userOf(id);
-    return h('span', { class: 'pchip' + (S.v.me && id === S.v.me.id ? ' me' : ''), title: u.pseudo }, userIcon(u), h('span', { class: 'pname' }, u.pseudo));
+    return h('span', { class: 'pchip' + (S.v.me && id === S.v.me.id ? ' me' : ''), title: u.pseudo }, userIcon(u, false), h('span', { class: 'pname' }, u.pseudo));
   }));
 }
 function renderStatus() {
@@ -329,9 +364,9 @@ function renderHome() {
   const cards = projects.map((p) => {
     const st = stats(p);
     return h('div', {
-      class: 'pcard prio-' + p.priority, tabindex: 0, role: 'button',
+      class: 'pcard prio-' + p.priority, tabindex: 0, role: 'button', 'aria-label': `Ouvrir le projet ${p.name}`,
       onclick: () => go('project', p.id),
-      onkeydown: (e) => { if (e.key === 'Enter') go('project', p.id); },
+      onkeydown: onActivate(() => go('project', p.id)),
     },
       h('h3', {}, p.name),
       h('p', {}, p.description || 'Aucune description.'),
@@ -340,7 +375,7 @@ function renderHome() {
         h('span', {}, `${st.all.pct}% · ${st.all.done}/${st.all.total} tâches · ${fmtDate(p.end)}`, st.all.late ? h('span', { class: 'overdue' }, ` · ${st.all.late} en retard`) : null),
         userIcons(p.members.map((m) => m.userId))));
   });
-  cards.push(h('div', { class: 'pcard pcard-new', tabindex: 0, role: 'button', onclick: openWizard, onkeydown: (e) => { if (e.key === 'Enter') openWizard(); } }, '+ Créer un projet'));
+  cards.push(h('div', { class: 'pcard pcard-new', tabindex: 0, role: 'button', onclick: openWizard, onkeydown: onActivate(openWizard) }, '+ Créer un projet'));
   app.replaceChildren(h('div', { class: 'home' },
     h('h1', {}, 'Mes projets'),
     h('div', { class: 'sub' }, S.v.me
@@ -384,7 +419,8 @@ function renderProject() {
   if (!p) { go('home'); return; }
   topTitle.textContent = p.name;
   const tab = (id, label) => h('button', {
-    class: 'tab' + (S.tab === id ? ' active' : ''), type: 'button', onclick: () => { S.tab = id; render(true); },
+    class: 'tab' + (S.tab === id ? ' active' : ''), type: 'button', 'aria-current': S.tab === id ? 'page' : null,
+    onclick: () => { S.tab = id; render(true); refocus(`.tab[data-tab="${id}"]`); }, 'data-tab': id,
   }, label);
   let content;
   if (S.tab === 'board') content = renderBoard(p);
@@ -394,7 +430,7 @@ function renderProject() {
   app.replaceChildren(
     h('div', { class: 'pv-head' },
       h('h1', {}, p.name), userIcons(p.members.map((m) => m.userId)),
-      h('div', { class: 'tabs' }, tab('board', 'Tâches'), tab('planning', 'Planning'), tab('definition', 'Définition'), tab('team', 'Équipe'))),
+      h('nav', { class: 'tabs', 'aria-label': 'Sections du projet' }, tab('board', 'Tâches'), tab('planning', 'Planning'), tab('definition', 'Définition'), tab('team', 'Équipe'))),
     content);
 }
 
@@ -465,8 +501,8 @@ function renderBoard(p) {
           && (!S.mine || t.assignees.includes(me))
           && (!q || `${t.title} ${t.desc}`.toLowerCase().includes(q)))
         .sort((a, b) => catOrder.indexOf(a.category) - catOrder.indexOf(b.category) || a.createdAt.localeCompare(b.createdAt));
-      const column = h('div', { class: 'column st-' + status },
-        h('div', { class: 'col-head' }, h('span', {}, label, h('span', { class: 'count' }, tasks.length))),
+      const column = h('section', { class: 'column st-' + status, 'aria-label': `${label} : ${tasks.length} tâche(s)` },
+        h('h2', { class: 'col-head' }, h('span', {}, label, h('span', { class: 'count' }, tasks.length))),
         h('div', { class: 'cards' }, tasks.map((t) => taskCard(p, t))),
         h('button', { class: 'add-card-btn', type: 'button', onclick: () => openTask(p, null, status) }, '+ Ajouter une tâche'));
       column.addEventListener('dragover', (e) => { if (drag) { e.preventDefault(); column.classList.add('drag-over'); } });
@@ -489,13 +525,14 @@ function renderBoard(p) {
     type: 'search', class: 'fsearch', maxlength: 60, placeholder: 'Rechercher une tâche', 'aria-label': 'Rechercher une tâche', value: S.query,
     oninput: () => { S.query = search.value; drawColumns(); },
   });
-  const filters = h('div', { class: 'filters' },
+  const filters = h('div', { class: 'filters', role: 'group', 'aria-label': 'Filtres des tâches' },
     [['all', 'Toutes les catégories'], ...Object.entries(CATEGORIES)].map(([k, label]) => h('button', {
-      class: 'fchip' + (S.filter === k ? ' active' : ''), type: 'button', onclick: () => { S.filter = k; render(true); },
+      class: 'fchip' + (S.filter === k ? ' active' : ''), type: 'button', 'aria-pressed': String(S.filter === k), 'data-filter': k,
+      onclick: () => { S.filter = k; render(true); refocus(`.fchip[data-filter="${k}"]`); },
     }, label)),
     h('button', {
       class: 'fchip' + (S.mine ? ' active' : ''), type: 'button', 'aria-pressed': String(S.mine), id: 'f-mine',
-      onclick: () => { S.mine = !S.mine; render(true); },
+      onclick: () => { S.mine = !S.mine; render(true); refocus('#f-mine'); },
     }, 'Mes tâches'),
     search,
     h('button', { class: 'btn btn-ghost btn-sm fright', type: 'button', id: 'btn-ai', onclick: () => openAssistant(p) }, 'Assistant'),
@@ -507,10 +544,14 @@ function renderBoard(p) {
 
 function taskCard(p, t) {
   const overdue = isOverdue(t);
+  const names = t.assignees.map((id) => userOf(id).pseudo);
   const el = h('div', {
     class: 'kcard cat-bd-' + t.category + (t.pending ? ' pending' : '') + (t.blocked ? ' is-blocked' : ''), draggable: 'true', tabindex: 0, 'data-task': t.id,
+    role: 'button',
+    'aria-label': [t.title, CATEGORIES[t.category], t.blocked ? 'bloquée' : null, overdue ? 'en retard' : null,
+      t.due ? `échéance ${fmtDate(t.due)}` : null, names.length ? `affectée à ${names.join(', ')}` : 'non affectée'].filter(Boolean).join(', '),
     onclick: () => openTask(p, t),
-    onkeydown: (e) => { if (e.key === 'Enter') openTask(p, t); },
+    onkeydown: onActivate(() => openTask(p, t)),
     ondragstart: (e) => {
       drag = { taskId: t.id };
       e.dataTransfer.setData('text/plain', t.id);
@@ -627,8 +668,8 @@ function openTask(p, t, presetStatus) {
     field('Description', desc),
     h('div', { class: 'two' }, field('Catégorie', category), field('Statut', status)),
     h('div', { class: 'two' }, field('Début', start), field('Échéance', due)),
-    h('label', {}, 'Affectée à'),
-    people,
+    h('label', { id: 'assign-label' }, 'Affectée à'),
+    h('div', { role: 'group', 'aria-labelledby': 'assign-label' }, people),
     t ? commentsSection(t) : null,
     error,
     h('div', { class: 'modal-actions' },
@@ -699,6 +740,7 @@ function renderPlanning(p) {
         const barEl = h('button', {
           class: 'g-bar cat-' + t.category + ' st-' + t.status, type: 'button',
           title: `${t.title} (${STATUSES[t.status]}) ${fmtDate(t.start)} → ${fmtDate(t.due)}`,
+          'aria-label': `${t.title}, ${CATEGORIES[t.category]}, ${STATUSES[t.status]}, du ${fmtDate(t.start || t.due)} au ${fmtDate(t.due || t.start)}`,
           onclick: () => openTask(p, t),
         }, STATUSES[t.status]);
         barEl.style.left = `${left * DW + 1}px`;
@@ -716,13 +758,13 @@ function renderPlanning(p) {
   }
 
   const gantt = h('div', { class: 'gantt' }, header, rows.length ? rows : h('div', { class: 'empty pad' }, 'Aucune tâche planifiée. Renseignez un début et/ou une échéance dans une tâche.'));
-  gantt.style.minWidth = `${220 + span * DW}px`;
+  gantt.style.setProperty('--gspan', `${span * DW}px`);   // largeur des jours ; celle des libellés dépend de l'écran (CSS)
 
   return h('div', {},
     progressBlock(p),
     h('div', { class: 'panel wide' },
       h('div', { class: 'meta' }, h('h2', {}, 'Planning'), h('span', {}, p.start || p.end ? `Projet : ${fmtDate(p.start)} → ${fmtDate(p.end)}` : '')),
-      h('div', { class: 'gantt-wrap' }, gantt),
+      h('div', { class: 'gantt-wrap', tabindex: 0, role: 'region', 'aria-label': 'Planning : faire défiler horizontalement pour voir toutes les dates' }, gantt),
       undated.length ? h('div', {},
         h('h3', {}, `Non planifiées (${undated.length})`),
         h('div', { class: 'undated' }, undated.map((t) => h('button', { class: 'chip cat-' + t.category + ' linkchip', type: 'button', onclick: () => openTask(p, t) }, t.title)))) : null));
@@ -799,7 +841,7 @@ function renderTeam(p) {
       type: 'text', maxlength: 60, value: m.role || '', placeholder: 'Rôle (ex. Développeur)', disabled: !owner, 'aria-label': `Rôle de ${u.pseudo}`,
       onchange: () => store.setMemberRole(p.id, m.userId, role.value.trim()).catch(fail),
     });
-    return h('div', { class: 'member-row' }, userIcon(u),
+    return h('div', { class: 'member-row' }, userIcon(u, false),
       h('span', { class: 'mname' }, u.pseudo, me ? ' (vous)' : '', m.userId === p.ownerId ? ' – propriétaire' : '', online ? h('span', { class: 'online-dot', title: 'En ligne' }) : null),
       role,
       owner && m.userId !== p.ownerId ? h('button', {
@@ -1043,6 +1085,8 @@ const chat = (() => {
 function go(view, projectId = null, tab = 'board') {
   Object.assign(S, { view, projectId, tab });
   render(true);
+  app.focus({ preventScroll: true });   // changement de page : le lecteur d'écran repart du contenu, le clavier n'est pas perdu
+  window.scrollTo(0, 0);
 }
 
 let lastSig = '';
@@ -1088,6 +1132,8 @@ window.addEventListener('hashchange', () => { readHash(); render(true); });
 document.addEventListener('visibilitychange', () => store.setActive(!document.hidden));
 window.addEventListener('beforeunload', (e) => { if (S.v.pending > 0) { e.preventDefault(); e.returnValue = ''; } });
 $('btn-home').addEventListener('click', () => go('home'));
+// « #app » n'est pas utilisé comme ancre : le fragment d'URL sert aux liens d'invitation.
+$('skip-link').addEventListener('click', (e) => { e.preventDefault(); app.focus(); });
 $('btn-new').addEventListener('click', () => { if (S.v.me) openWizard(); else toast('Connexion en cours, réessayez dans un instant.'); });
 
 readHash();
