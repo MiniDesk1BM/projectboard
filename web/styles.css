@@ -204,6 +204,10 @@ main { flex: 1; overflow: auto; padding: 20px 20px 70px; }
 .modal h2 { margin: 0 0 4px; font-size: 18px; }
 .modal-actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 18px; }
 .modal-actions .spacer { margin-right: auto; }
+.comments-box { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.comments { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin: 6px 0; }
+.comment .chat-text { background: #fff; }
+.comment-actions { margin-top: 6px; }
 .ai-body h3 { font-size: 13px; margin: 14px 0 6px; }
 .ai-advice { margin: 0; padding-left: 18px; }
 .ai-advice li { margin-bottom: 4px; }

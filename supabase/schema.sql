@@ -84,6 +84,17 @@ create table if not exists public.messages (
 );
 create index if not exists messages_project_idx on public.messages (project_id, id);
 
+-- Commentaires d'une tâche (ajout seulement, comme la discussion). Supprimés avec la tâche.
+create table if not exists public.task_comments (
+  id bigint generated always as identity primary key,
+  task_id uuid not null references public.tasks (id) on delete cascade,
+  project_id uuid not null references public.projects (id) on delete cascade,
+  user_id uuid references public.profiles (id) on delete set null,
+  body text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists task_comments_task_idx on public.task_comments (task_id, id);
+
 -- Nettoyage : une ancienne version envoyait le contenu des projets à un modèle externe (fonction Edge « ai-assist »).
 -- L'assistant est désormais calculé dans le navigateur, sans aucun envoi : ces objets sont supprimés s'ils existent.
 drop function if exists public.ai_context(uuid);
@@ -95,6 +106,7 @@ alter table public.members enable row level security;
 alter table public.tasks enable row level security;
 alter table public.invites enable row level security;
 alter table public.messages enable row level security;
+alter table public.task_comments enable row level security;
 
 revoke all on all tables in schema public from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
@@ -654,6 +666,43 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------------------------
+-- Commentaires de tâche ----------------------------------------------------------------------------------
+
+create or replace function public.add_comment(p_task uuid, p_body text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare u uuid := public._me(); t public.tasks; b text; cid bigint;
+begin
+  select * into t from public.tasks where id = p_task;
+  if not found or not exists (select 1 from public.members where project_id = t.project_id and user_id = u) then
+    raise exception 'Tâche introuvable' using errcode = 'P0001';
+  end if;
+  b := public._txt(to_jsonb(p_body), 1000, true);
+  if (select count(*) from public.task_comments where user_id = u and created_at > now() - interval '10 seconds') >= 6 then
+    raise exception 'Trop de commentaires, patientez' using errcode = 'P0001';
+  end if;
+  if (select count(*) from public.task_comments where task_id = p_task) >= 100 then
+    raise exception 'Limite de commentaires atteinte pour cette tâche' using errcode = 'P0001';
+  end if;
+  insert into public.task_comments (task_id, project_id, user_id, body) values (p_task, t.project_id, u, b) returning id into cid;
+  return jsonb_build_object('status', 'ok', 'id', cid);
+end $$;
+
+create or replace function public.list_comments(p_task uuid)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare u uuid := public._me(); t public.tasks;
+begin
+  select * into t from public.tasks where id = p_task;
+  if not found or not exists (select 1 from public.members where project_id = t.project_id and user_id = u) then
+    raise exception 'Tâche introuvable' using errcode = 'P0001';
+  end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('id', c.id, 'user_id', c.user_id, 'pseudo', pr.pseudo, 'icon', pr.icon,
+                                        'body', c.body, 'created_at', c.created_at) order by c.id)
+    from public.task_comments c left join public.profiles pr on pr.id = c.user_id
+    where c.task_id = p_task), '[]'::jsonb);
+end $$;
+
+-- ---------------------------------------------------------------------------------------------
 -- Droits d'exécution : uniquement les fonctions d'API, uniquement pour « authenticated »
 -- ---------------------------------------------------------------------------------------------
 
@@ -675,5 +724,7 @@ grant execute on function
   public.update_task(uuid, int, jsonb, boolean),
   public.delete_task(uuid, int, boolean),
   public.post_message(uuid, text, text),
-  public.chat_poll(uuid, bigint)
+  public.chat_poll(uuid, bigint),
+  public.add_comment(uuid, text),
+  public.list_comments(uuid)
 to authenticated;

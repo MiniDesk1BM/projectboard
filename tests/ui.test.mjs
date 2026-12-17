@@ -247,6 +247,29 @@ try {
   assert.equal(await A.ev(`document.querySelector('${modal}') === null`), true, 'fenêtre fermée');
   console.log('ok  assistant : conseils et tâches proposées calculés localement (aucune requête réseau), création des tâches cochées');
 
+  /* --- Commentaires de tâche : A commente (texte brut), B le lit et répond --- */
+  await A.click(`.kcard[data-task]`);
+  await A.until(`document.querySelector('${modal} #btn-comment')`, 'section commentaires chez A');
+  await A.until(`document.querySelector('${modal} .comments .hint')?.textContent === 'Aucun commentaire.'`, 'liste vide au départ');
+  await A.type(`${modal} textarea[aria-label="Nouveau commentaire"]`, 'Voir <b>le brief</b> avant de commencer');
+  await A.click('#btn-comment');
+  await A.until(`document.querySelector('${modal} .comment .chat-text')`, 'commentaire affiché chez A');
+  assert.equal(await A.ev(`document.querySelector('${modal} .comment .chat-text').textContent`), 'Voir <b>le brief</b> avant de commencer');
+  assert.equal(await A.ev(`document.querySelectorAll('${modal} .comments b').length`), 0, 'le HTML d\'un commentaire n\'est jamais interprété');
+  assert.equal(await A.ev(`document.querySelector('${modal} textarea[aria-label="Nouveau commentaire"]').value`), '', 'zone de saisie vidée');
+  await A.shot('11-commentaires');
+  const cardTitle = await A.ev(`document.querySelector('${modal} input[type=text]').value`);
+  await A.clickText('Annuler');
+  await B.ev(`(() => { [...document.querySelectorAll('.kcard')].find((e) => e.querySelector('.title').textContent === ${JSON.stringify(cardTitle)}).click(); return true; })()`);
+  await B.until(`document.querySelector('${modal} .comment .chat-text')`, 'commentaire de A visible chez B', 20000);
+  assert.match(await B.ev(`document.querySelector('${modal} .comment').innerText`), /Voir <b>le brief<\/b> avant de commencer/);
+  await B.type(`${modal} textarea[aria-label="Nouveau commentaire"]`, 'Reçu');
+  await B.click('#btn-comment');
+  await B.until(`document.querySelectorAll('${modal} .comment').length === 2`, 'réponse de B affichée');
+  await B.clickText('Annuler');
+  console.log('ok  commentaires de tâche : ajout, texte brut (HTML non interprété), lisibles et remplissables par l\'autre membre');
+
+
 
   /* --- Recherche, « Mes tâches », retard, export --- */
   await A.clickText('Tâches');

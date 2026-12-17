@@ -187,6 +187,17 @@ try {
   await assert.rejects(B.store.postMessage(pid, { gif: 'https://evil.example/a.gif' }), (e) => e.kind === 'rejected');
   console.log('ok  discussion par projet : envoi, réception sans doublon, GIF non Giphy refusé');
 
+  // --- Commentaires de tâche ------------------------------------------------------------------------------------
+  await A.store.addComment(tid, 'Je prends celle-ci');
+  await B.store.addComment(tid, 'Merci A');
+  const cm = await B.store.listComments(tid);
+  assert.deepEqual(cm.map((c) => c.body), ['Je prends celle-ci', 'Merci A']);
+  assert.ok(cm.every((c) => c.pseudo && c.icon), 'auteur identifié');
+  await assert.rejects(B.store.addComment(tid, '  '), (e) => e.kind === 'rejected');
+  await assert.rejects(C.store.listComments(tid), (e) => e.kind === 'rejected', 'un non-membre ne lit rien');
+  console.log('ok  commentaires de tâche : envoi, lecture par un autre membre, vide refusé, non-membre refusé');
+
+
   // --- Session expirée ou refusée (en dernier : révoque les jetons de tout le serveur) -----------------------------
   srv.expireTokens();
   A.store.updateTask(pid, tid, { desc: 'après expiration' });

@@ -457,6 +457,10 @@ export function createStore({
     return pollChat(pid);
   }
 
+  /* ---------- Commentaires de tâche (appels directs, jamais en file d'envoi : un commentaire n'est pas modifiable) ---------- */
+  const listComments = (tid) => exclusive(() => api.rpc('list_comments', { p_task: tid }));
+  const addComment = (tid, body) => exclusive(() => api.rpc('add_comment', { p_task: tid, p_body: body }));
+
   /* ---------- Cycle de vie ---------- */
   function start() {
     if (started) return;
@@ -486,7 +490,7 @@ export function createStore({
     start, stop, setActive, flush, syncNow, view, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
     chatMessages: (pid) => (S.chats.has(pid) ? S.chats.get(pid).msgs.slice() : []),
     createProject, updateProject, deleteProject, createTask, updateTask, deleteTask, resolveConflict,
-    redeemInvite, pollChat, postMessage,
+    redeemInvite, pollChat, postMessage, listComments, addComment,
     createInvite: (pid, role, days) => direct('create_invite', { p_project: pid, p_role: role || '', p_days: days || 7 }, { resync: false }),
     listInvites: (pid) => direct('list_invites', { p_project: pid }, { resync: false }),
     revokeInvite: (iid) => direct('revoke_invite', { p_invite: iid }, { resync: false }),

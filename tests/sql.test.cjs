@@ -35,7 +35,7 @@ const uuid = () => crypto.randomUUID();
     delete_project: ['uuid'], set_member_role: ['uuid', 'uuid', 'text'], remove_member: ['uuid', 'uuid'], leave_project: ['uuid'],
     create_invite: ['uuid', 'text', 'int'], list_invites: ['uuid'], revoke_invite: ['uuid'], redeem_invite: ['text'],
     create_task: ['uuid', 'uuid', 'jsonb'], update_task: ['uuid', 'int', 'jsonb', 'boolean'], delete_task: ['uuid', 'int', 'boolean'],
-    post_message: ['uuid', 'text', 'text'], chat_poll: ['uuid', 'bigint'],
+    post_message: ['uuid', 'text', 'text'], chat_poll: ['uuid', 'bigint'], add_comment: ['uuid', 'text'], list_comments: ['uuid'],
   };
 
   /** Appelle une fonction d'API en tant qu'utilisateur « uid » (rôle authenticated, comme le navigateur). */
@@ -74,7 +74,7 @@ const uuid = () => crypto.randomUUID();
   console.log('ok  pseudos animaliers uniques, profil créé à la première synchronisation, anonyme refusé :', sa.me.icon, sa.me.pseudo);
 
   // --- Pas d'accès direct aux tables -----------------------------------------------------------------------------
-  for (const t of ['profiles', 'projects', 'members', 'tasks', 'invites', 'messages']) {
+  for (const t of ['profiles', 'projects', 'members', 'tasks', 'invites', 'messages', 'task_comments']) {
     await fails(raw(A, `select * from public.${t}`), /permission denied/);
   }
   await fails(raw(A, `insert into public.tasks (id, project_id, data) values ('${uuid()}', '${uuid()}', '{}')`), /permission denied/);
@@ -248,6 +248,31 @@ const uuid = () => crypto.randomUUID();
   await fails(call(A, 'post_message', pid, 'trop', null), /Trop de messages/);
   console.log('ok  discussion : réservée aux membres, GIF Giphy HTTPS seulement, longueur, limite de débit');
 
+  // --- Commentaires de tâche ------------------------------------------------------------------------------------
+  await call(A, 'add_comment', t1, 'Premier commentaire');
+  await call(B, 'add_comment', t1, '<b>texte brut</b> de B');
+  const cl = await call(A, 'list_comments', t1);
+  assert.equal(cl.length, 2); assert.equal(cl[0].body, 'Premier commentaire'); assert.equal(cl[1].body, '<b>texte brut</b> de B');
+  assert.ok(cl[0].pseudo && cl[0].icon && cl[0].user_id === A, 'auteur identifié par pseudo et icône');
+  await fails(call(D, 'add_comment', t1, 'intrus'), /Tâche introuvable/);
+  await fails(call(D, 'list_comments', t1), /Tâche introuvable/);
+  await fails(call(A, 'add_comment', uuid(), 'fantôme'), /Tâche introuvable/);
+  await fails(call(A, 'add_comment', t1, '   '), /obligatoire/);
+  await fails(call(A, 'add_comment', t1, 'x'.repeat(1001)), /trop long/);
+  for (let i = 0; i < 3; i++) await call(A, 'add_comment', t1, 'rafale ' + i);       // 1 + 3 = 4 commentaires de A
+  await fails(call(B, 'add_comment', t1, null), /obligatoire/);
+  await db.query(`insert into public.task_comments (task_id, project_id, user_id, body, created_at)
+                  select $1, $2, $3, 'ancien', now() - interval '1 hour' from generate_series(1, 100 - (select count(*)::int from public.task_comments where task_id = $1))`, [t1, pid, B]);
+  await fails(call(A, 'add_comment', t1, 'de trop'), /Limite de commentaires/);
+  await call(B, 'update_task', t1, 1, { title: 'Titre modifié' }, true);
+  assert.equal((await call(A, 'list_comments', t1)).length, 100, 'modifier la tâche ne touche pas aux commentaires');
+  const tEph = uuid();
+  await call(A, 'create_task', pid, tEph, { title: 'Éphémère' });
+  await call(A, 'add_comment', tEph, 'sera supprimé avec la tâche');
+  await call(A, 'delete_task', tEph, 1, true);
+  assert.equal((await db.query(`select count(*)::int n from public.task_comments where task_id = $1`, [tEph])).rows[0].n, 0, 'commentaires supprimés avec leur tâche');
+  console.log('ok  commentaires de tâche : réservés aux membres, texte brut, vides et trop longs refusés, plafond par tâche');
+
   // --- Migration : l'ancien assistant (envoi à un modèle externe) est retiré d'une base existante -------------------
   const present = async () => (await db.query(`select
     to_regclass('public.ai_calls') is not null as t, exists (select 1 from pg_proc where proname = 'ai_context') as f`)).rows[0];
@@ -259,7 +284,7 @@ const uuid = () => crypto.randomUUID();
 
   // --- Suppression ----------------------------------------------------------------------------------------------
   await call(A, 'delete_project', pid);
-  for (const t of ['tasks', 'messages', 'invites']) {
+  for (const t of ['tasks', 'messages', 'invites', 'task_comments']) {
     assert.equal((await db.query(`select count(*)::int n from public.${t} where project_id = $1`, [pid])).rows[0].n, 0, t);
   }
   console.log('ok  suppression en cascade (tâches, discussion, invitations)');
