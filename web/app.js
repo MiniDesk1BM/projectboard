@@ -90,7 +90,7 @@ const store = createStore({ api, storage });
 
 /* ---------- État de l'interface ---------- */
 const S = {
-  v: store.view(), view: 'home', projectId: null, tab: 'board', filter: 'all',
+  v: store.view(), view: 'home', projectId: null, tab: 'board', filter: 'all', mine: false, query: '',
   joinToken: null, joinError: '', joining: false, welcomed: false,
 };
 const project = () => S.v.projects.find((p) => p.id === S.projectId);
@@ -129,11 +129,12 @@ function userIcon(u) {
 const userIcons = (ids) => h('span', { class: 'avatars' }, ids.map((id) => userIcon(userOf(id))));
 const field = (label, control, hint) => h('div', {}, h('label', {}, label), control, hint ? h('div', { class: 'hint' }, hint) : null);
 
+const isOverdue = (t) => Boolean(t.due && t.due < todayStr() && t.status !== 'done');
 function stats(p) {
   const count = (list) => {
     const done = list.filter((t) => t.status === 'done').length;
     const doing = list.filter((t) => t.status === 'doing').length;
-    return { total: list.length, done, doing, todo: list.length - done - doing, pct: list.length ? Math.round((done / list.length) * 100) : 0 };
+    return { total: list.length, done, doing, todo: list.length - done - doing, late: list.filter(isOverdue).length, pct: list.length ? Math.round((done / list.length) * 100) : 0 };
   };
   const byCat = {};
   for (const c of Object.keys(CATEGORIES)) byCat[c] = count(p.tasks.filter((t) => t.category === c));
@@ -151,7 +152,8 @@ function progressBlock(p) {
       h('div', { class: 'prog-pct' }, `${st.all.pct}%`),
       h('div', { class: 'prog-detail' },
         h('div', {}, h('strong', {}, 'Progression du projet'),
-          ` – ${st.all.done}/${st.all.total} tâche(s) faite(s), ${st.all.doing} en cours, ${st.all.todo} à faire`),
+          ` – ${st.all.done}/${st.all.total} tâche(s) faite(s), ${st.all.doing} en cours, ${st.all.todo} à faire`,
+          st.all.late ? h('span', { class: 'overdue' }, `, ${st.all.late} en retard`) : null),
         bar(st.all.pct))),
     h('div', { class: 'prog-cats' }, Object.entries(CATEGORIES).map(([k, label]) => h('div', { class: 'prog-cat' },
       h('div', { class: 'meta' }, h('span', {}, h('span', { class: 'dot cat-' + k }), label), h('span', {}, `${st.byCat[k].done}/${st.byCat[k].total} · ${st.byCat[k].pct}%`)),
@@ -333,7 +335,9 @@ function renderHome() {
       h('h3', {}, p.name),
       h('p', {}, p.description || 'Aucune description.'),
       bar(st.all.pct),
-      h('div', { class: 'meta' }, h('span', {}, `${st.all.pct}% · ${st.all.done}/${st.all.total} tâches · ${fmtDate(p.end)}`), userIcons(p.members.map((m) => m.userId))));
+      h('div', { class: 'meta' },
+        h('span', {}, `${st.all.pct}% · ${st.all.done}/${st.all.total} tâches · ${fmtDate(p.end)}`, st.all.late ? h('span', { class: 'overdue' }, ` · ${st.all.late} en retard`) : null),
+        userIcons(p.members.map((m) => m.userId))));
   });
   cards.push(h('div', { class: 'pcard pcard-new', tabindex: 0, role: 'button', onclick: openWizard, onkeydown: (e) => { if (e.key === 'Enter') openWizard(); } }, '+ Créer un projet'));
   app.replaceChildren(h('div', { class: 'home' },
@@ -396,40 +400,77 @@ function renderProject() {
 /* Tâches */
 let drag = null;
 
+/* Export JSON : sauvegarde lisible du projet (définition, équipe, tâches). */
+function exportProject(p) {
+  const name = (id) => userOf(id).pseudo;
+  const data = {
+    exportedAt: new Date().toISOString(),
+    project: { name: p.name, description: p.description, objectives: p.objectives, scope: p.scope, outOfScope: p.outOfScope, criteria: p.criteria, priority: p.priority, start: p.start, end: p.end },
+    members: p.members.map((m) => ({ pseudo: m.pseudo, role: m.userId === p.ownerId ? 'propriétaire' : m.role })),
+    tasks: p.tasks.map((t) => ({ title: t.title, desc: t.desc, category: t.category, status: t.status, assignees: t.assignees.map(name), start: t.start, due: t.due })),
+  };
+  const slug = p.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'projet';
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const a = h('a', { href: url, download: `${slug}-${todayStr()}.json` });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Projet exporté.');
+}
+
 function renderBoard(p) {
+  const catOrder = Object.keys(CATEGORIES);
+  const board = h('div', { class: 'board' });
+
+  const drawColumns = () => {
+    const q = S.query.trim().toLowerCase();
+    const me = S.v.me && S.v.me.id;
+    const columns = Object.entries(STATUSES).map(([status, label]) => {
+      const tasks = p.tasks
+        .filter((t) => t.status === status && (S.filter === 'all' || t.category === S.filter)
+          && (!S.mine || t.assignees.includes(me))
+          && (!q || `${t.title} ${t.desc}`.toLowerCase().includes(q)))
+        .sort((a, b) => catOrder.indexOf(a.category) - catOrder.indexOf(b.category) || a.createdAt.localeCompare(b.createdAt));
+      const column = h('div', { class: 'column st-' + status },
+        h('div', { class: 'col-head' }, h('span', {}, label, h('span', { class: 'count' }, tasks.length))),
+        h('div', { class: 'cards' }, tasks.map((t) => taskCard(p, t))),
+        h('button', { class: 'add-card-btn', type: 'button', onclick: () => openTask(p, null, status) }, '+ Ajouter une tâche'));
+      column.addEventListener('dragover', (e) => { if (drag) { e.preventDefault(); column.classList.add('drag-over'); } });
+      column.addEventListener('dragleave', (e) => { if (!column.contains(e.relatedTarget)) column.classList.remove('drag-over'); });
+      column.addEventListener('drop', (e) => {
+        e.preventDefault();
+        column.classList.remove('drag-over');
+        if (!drag) return;
+        const t = p.tasks.find((x) => x.id === drag.taskId);
+        const taskId = drag.taskId;
+        drag = null;
+        if (t && t.status !== status) store.updateTask(p.id, taskId, { status });
+      });
+      return column;
+    });
+    board.replaceChildren(...columns);
+  };
+
+  const search = h('input', {
+    type: 'search', class: 'fsearch', maxlength: 60, placeholder: 'Rechercher une tâche', 'aria-label': 'Rechercher une tâche', value: S.query,
+    oninput: () => { S.query = search.value; drawColumns(); },
+  });
   const filters = h('div', { class: 'filters' },
     [['all', 'Toutes les catégories'], ...Object.entries(CATEGORIES)].map(([k, label]) => h('button', {
       class: 'fchip' + (S.filter === k ? ' active' : ''), type: 'button', onclick: () => { S.filter = k; render(true); },
     }, label)),
-    h('button', { class: 'btn btn-primary btn-sm fright', type: 'button', onclick: () => openTask(p, null, 'todo') }, '+ Nouvelle tâche'));
-
-  const catOrder = Object.keys(CATEGORIES);
-  const columns = Object.entries(STATUSES).map(([status, label]) => {
-    const tasks = p.tasks
-      .filter((t) => t.status === status && (S.filter === 'all' || t.category === S.filter))
-      .sort((a, b) => catOrder.indexOf(a.category) - catOrder.indexOf(b.category) || a.createdAt.localeCompare(b.createdAt));
-    const column = h('div', { class: 'column st-' + status },
-      h('div', { class: 'col-head' }, h('span', {}, label, h('span', { class: 'count' }, tasks.length))),
-      h('div', { class: 'cards' }, tasks.map((t) => taskCard(p, t))),
-      h('button', { class: 'add-card-btn', type: 'button', onclick: () => openTask(p, null, status) }, '+ Ajouter une tâche'));
-    column.addEventListener('dragover', (e) => { if (drag) { e.preventDefault(); column.classList.add('drag-over'); } });
-    column.addEventListener('dragleave', (e) => { if (!column.contains(e.relatedTarget)) column.classList.remove('drag-over'); });
-    column.addEventListener('drop', (e) => {
-      e.preventDefault();
-      column.classList.remove('drag-over');
-      if (!drag) return;
-      const t = p.tasks.find((x) => x.id === drag.taskId);
-      const taskId = drag.taskId;
-      drag = null;
-      if (t && t.status !== status) store.updateTask(p.id, taskId, { status });
-    });
-    return column;
-  });
-  return h('div', {}, progressBlock(p), filters, h('div', { class: 'board' }, columns));
+    h('button', {
+      class: 'fchip' + (S.mine ? ' active' : ''), type: 'button', 'aria-pressed': String(S.mine), id: 'f-mine',
+      onclick: () => { S.mine = !S.mine; render(true); },
+    }, 'Mes tâches'),
+    search,
+    h('button', { class: 'btn btn-ghost btn-sm fright', type: 'button', onclick: () => exportProject(p) }, 'Exporter'),
+    h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openTask(p, null, 'todo') }, '+ Nouvelle tâche'));
+  drawColumns();
+  return h('div', {}, progressBlock(p), filters, board);
 }
 
 function taskCard(p, t) {
-  const overdue = t.due && t.due < todayStr() && t.status !== 'done';
+  const overdue = isOverdue(t);
   const el = h('div', {
     class: 'kcard cat-bd-' + t.category + (t.pending ? ' pending' : ''), draggable: 'true', tabindex: 0, 'data-task': t.id,
     onclick: () => openTask(p, t),
@@ -905,7 +946,7 @@ function render(force = false) {
   renderStatus(); renderBanners(); renderPresence();
   if (S.joinToken && S.view !== 'project') S.view = 'join';
   if (S.view === 'project' && !project()) { if (v.ready) { S.view = 'home'; S.projectId = null; } }
-  const sig = JSON.stringify([S.view, S.projectId, S.tab, S.filter, v.me, v.projects, v.online, S.joinError, S.joining, invitesState.size, lastInvite && lastInvite.url]);
+  const sig = JSON.stringify([S.view, S.projectId, S.tab, S.filter, S.mine, v.me, v.projects, v.online, S.joinError, S.joining, invitesState.size, lastInvite && lastInvite.url]);
   if (!force && sig === lastSig) return;
   const a = document.activeElement;
   const typing = a && app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);

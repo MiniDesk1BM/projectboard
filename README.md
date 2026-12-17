@@ -1,6 +1,6 @@
 # ProjectBoard
 
-Dashboard collaboratif de gestion de projets, façon Trello : définition du projet, tâches **À faire / En cours / Fait** classées **Conception / Développement / Tests**, planning (Gantt), progression calculée automatiquement, discussion avec GIF. Pour des projets de **1 à 10 collaborateurs**.
+Dashboard collaboratif de gestion de projets, façon Trello : définition du projet, tâches **À faire / En cours / Fait** classées **Conception / Développement / Tests**, planning (Gantt), progression calculée automatiquement (avec compteur de tâches en retard), recherche et filtre « Mes tâches », export JSON, discussion avec GIF. Pour des projets de **1 à 10 collaborateurs**.
 
 Site statique hébergé sur **GitHub Pages**, données dans **Supabase** (offre gratuite). Aucun serveur à gérer.
 
@@ -47,7 +47,7 @@ npm ci
 npm test
 ```
 
-`npm test` enchaîne : vérification de syntaxe, tests du schéma SQL sur un vrai Postgres (PGlite), tests du client contre un faux Supabase (conflits, hors-ligne, pannes, usage unique) et test d'interface dans Edge/Chrome headless (deux navigateurs isolés). Voir [`AGENTS.md`](AGENTS.md) pour l'architecture détaillée.
+`npm test` enchaîne : vérification de syntaxe, tests du schéma SQL sur un vrai Postgres (PGlite), tests du client contre un Supabase local (conflits, hors-ligne, pannes, usage unique) et test d'interface dans Edge/Chrome headless (deux navigateurs isolés). Voir [`AGENTS.md`](AGENTS.md) pour l'architecture détaillée.
 
 ## Licence
 
