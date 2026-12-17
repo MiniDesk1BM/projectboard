@@ -1,4 +1,4 @@
-// Test d'interface : Edge headless (protocole CDP) contre le faux Supabase. Deux « personnes » = deux contextes de navigateur isolés.
+// Test d'interface : Edge headless (protocole CDP) contre le Supabase local. Deux « personnes » = deux contextes de navigateur isolés.
 // Usage : node tests/ui.test.mjs        (variable EDGE_PATH pour indiquer un autre navigateur Chromium)
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startFakeSupabase } from './fake-supabase.mjs';
+import { startLocalSupabase } from './local-supabase.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.join(here, '..', 'web');
@@ -19,9 +19,9 @@ const EDGE = [process.env.EDGE_PATH, 'C:\\Program Files (x86)\\Microsoft\\Edge\\
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/chromium', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
 if (!EDGE) { console.log('SKIP : aucun navigateur Chromium trouvé (définissez EDGE_PATH)'); process.exit(0); }
 
-const srv = await startFakeSupabase();
+const srv = await startLocalSupabase();
 
-/* Site statique de test : web/ tel quel, sauf config.js (pointé vers le faux Supabase) et la CSP (autorise 127.0.0.1). */
+/* Site statique de test : web/ tel quel, sauf config.js (pointé vers le Supabase local) et la CSP (autorise 127.0.0.1). */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const site = http.createServer((req, res) => {
   const name = new URL(req.url, 'http://x').pathname.replace(/^\/+/, '') || 'index.html';
@@ -223,6 +223,42 @@ try {
   await A.clickText('Planning');
   await A.until(`document.querySelector('.gantt')`, 'planning');
   await A.shot('8-planning');
+
+  /* --- Recherche, « Mes tâches », retard, export --- */
+  await A.clickText('Tâches');
+  await A.until(`document.querySelector('.fsearch')`, 'tableau chez A');
+  const cards = () => A.ev(`document.querySelectorAll('.kcard').length`);
+  const before = await cards();
+  await A.type('.fsearch', 'zzz-introuvable');
+  assert.equal(await cards(), 0, 'la recherche masque les tâches sans correspondance');
+  await A.type('.fsearch', 'HORS LIGNE');
+  assert.equal(await cards(), 1, 'la recherche ignore la casse et trouve le titre');
+  await A.type('.fsearch', '');
+  assert.equal(await cards(), before);
+  await A.clickText('+ Nouvelle tâche');
+  await A.until(`document.querySelector('${modal} input[type=text]')`, 'formulaire tâche chez A');
+  await A.type(`${modal} input[type=text]`, 'Tâche en retard');
+  await A.ev(`(() => { document.querySelectorAll('${modal} input[type=date]')[1].value = '2020-01-01'; document.querySelector('${modal} .checks input[type=checkbox]').click(); return true; })()`);
+  await A.clickText('Enregistrer');
+  await A.until(`[...document.querySelectorAll('.kcard .title')].some((e) => e.textContent === 'Tâche en retard')`, 'tâche en retard créée');
+  assert.match(await A.ev(`document.querySelector('.prog-detail .overdue')?.textContent || ''`), /1 en retard/);
+  await A.click('#f-mine');
+  await A.until(`document.querySelector('#f-mine').getAttribute('aria-pressed') === 'true'`, 'filtre « Mes tâches » actif');
+  const mine = await A.ev(`[...document.querySelectorAll('.kcard .title')].map((e) => e.textContent)`);
+  assert.ok(mine.every((t) => t === 'Tâche en retard') && mine.length >= 1, `« Mes tâches » ne garde que les tâches affectées à soi : ${mine}`);
+  await A.click('#f-mine');
+  await A.until(`document.querySelectorAll('.kcard').length > 1`, 'filtre désactivé');
+  await A.shot('9-filtres');
+  await A.ev(`(() => { window.__blob = null; const o = URL.createObjectURL.bind(URL); URL.createObjectURL = (b) => { window.__blob = b; return o(b); };
+    HTMLAnchorElement.prototype.click = function () { window.__download = this.download; }; return true; })()`);
+  await A.clickText('Exporter');
+  const exported = JSON.parse(await A.ev(`window.__blob.text()`));
+  assert.equal(exported.project.name, 'Refonte du site');
+  assert.ok(exported.tasks.some((t) => t.title === 'Tâche en retard' && t.due === '2020-01-01' && t.assignees.length === 1));
+  assert.ok(exported.members.length === 2);
+  assert.match(await A.ev(`window.__download`), /^refonte-du-site-\d{4}-\d{2}-\d{2}\.json$/);
+  console.log('ok  recherche, filtre « Mes tâches », compteur de retard, export JSON du projet');
+
 
   /* --- Retrait du membre --- */
   await A.clickText('Équipe');

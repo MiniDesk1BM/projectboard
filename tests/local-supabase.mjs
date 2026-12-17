@@ -1,4 +1,4 @@
-// Faux serveur Supabase pour les tests : même interface HTTP que le vrai (GoTrue + PostgREST /rpc),
+// Serveur Supabase local pour les tests : même interface HTTP que le vrai (GoTrue + PostgREST /rpc),
 // avec le VRAI schéma SQL exécuté dans PGlite. Écoute uniquement sur 127.0.0.1.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -21,7 +21,7 @@ const TYPES = {
   post_message: [['p_project', 'uuid'], ['p_body', 'text'], ['p_gif', 'text']], chat_poll: [['p_project', 'uuid'], ['p_after', 'bigint']],
 };
 
-export async function startFakeSupabase({ port = 0 } = {}) {
+export async function startLocalSupabase({ port = 0 } = {}) {
   const db = new PGlite();
   await db.exec(`
     create role anon nologin; create role authenticated nologin;
@@ -72,7 +72,7 @@ export async function startFakeSupabase({ port = 0 } = {}) {
     return run;
   }
 
-  // Le vrai Supabase répond aux requêtes « preflight » CORS : le faux fait de même (les tests d'interface tournent dans un navigateur).
+  // Le vrai Supabase répond aux requêtes « preflight » CORS : le local fait de même (les tests d'interface tournent dans un navigateur).
   const cors = {
     'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'apikey, authorization, content-type, x-client-info', 'Access-Control-Max-Age': '600',
@@ -118,7 +118,7 @@ export async function startFakeSupabase({ port = 0 } = {}) {
         }
         return send(404, { message: 'not found' });
       } catch (e) {
-        send(500, { message: 'fake server error' });
+        send(500, { message: 'local server error' });
       }
     });
   });

@@ -1,14 +1,14 @@
-// Teste web/api.js + web/store.js contre un faux Supabase (vrai schéma SQL dans PGlite).
+// Teste web/api.js + web/store.js contre un Supabase local (vrai schéma SQL dans PGlite).
 // Usage : node tests/store.test.mjs
 import assert from 'node:assert/strict';
-import { startFakeSupabase } from './fake-supabase.mjs';
+import { startLocalSupabase } from './local-supabase.mjs';
 import { createApi, ApiError } from '../web/api.js';
 import { createStore } from '../web/store.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const memStorage = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), _m: m }; };
 
-const srv = await startFakeSupabase();
+const srv = await startLocalSupabase();
 
 /** Un « navigateur » : son stockage, son api, son magasin. Les minuteries sont neutralisées : on pilote la synchronisation à la main. */
 function browser(storage = memStorage()) {
