@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
+import { createHandler } from '../supabase/functions/ai-assist/handler.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -19,6 +20,7 @@ const TYPES = {
   update_task: [['p_task', 'uuid'], ['p_base', 'int'], ['p_patch', 'jsonb'], ['p_force', 'boolean']],
   delete_task: [['p_task', 'uuid'], ['p_base', 'int'], ['p_force', 'boolean']],
   post_message: [['p_project', 'uuid'], ['p_body', 'text'], ['p_gif', 'text']], chat_poll: [['p_project', 'uuid'], ['p_after', 'bigint']],
+  ai_context: [['p_project', 'uuid']],
 };
 
 export async function startLocalSupabase({ port = 0 } = {}) {
@@ -41,6 +43,7 @@ export async function startLocalSupabase({ port = 0 } = {}) {
   const stats = { rpc: 0, signups: 0, refreshes: 0, byName: {} };
   const faults = { failNext: 0, status: 503, delayMs: 0, offline: false, failName: null, failNameTimes: 0, anonymousDisabled: false };
   let lock = Promise.resolve();
+  let assistant;   // Edge Function « ai-assist » (créée une fois le port connu)
 
   const issue = (uid, ttl = 3600) => {
     const access = crypto.randomBytes(24).toString('hex');
@@ -104,6 +107,11 @@ export async function startLocalSupabase({ port = 0 } = {}) {
           if (!uid) return send(400, { code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' });
           return send(200, issue(uid));
         }
+        if (url.pathname === '/functions/v1/ai-assist') {
+          // Le VRAI code de l'Edge Function, avec un faux modèle : le contexte est lu par la vraie fonction SQL, avec le jeton de l'appelant.
+          const r = await assistant(new Request(url, { method: 'POST', headers: req.headers, body: JSON.stringify(body) }));
+          return send(r.status, await r.json());
+        }
         const m = /^\/rest\/v1\/rpc\/([a-z_]+)$/.exec(url.pathname);
         if (m) {
           const auth = /^Bearer (.+)$/.exec(req.headers.authorization || '');
@@ -124,8 +132,24 @@ export async function startLocalSupabase({ port = 0 } = {}) {
   });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
   const address = server.address();
+  const origin = `http://127.0.0.1:${address.port}`;
+  const model = { reply: null, seen: [] };   // réponse du faux modèle (null = réponse par défaut) ; requêtes reçues
+  assistant = createHandler({
+    env: { SUPABASE_URL: origin, SUPABASE_ANON_KEY: KEY, AI_API_URL: 'https://model.test/v1/chat/completions', AI_API_KEY: 'test-model-key', AI_MODEL: 'test' },
+    fetchImpl: (u, init) => {
+      if (String(u) === 'https://model.test/v1/chat/completions') {
+        model.seen.push(JSON.parse(init.body));
+        const content = model.reply || JSON.stringify({
+          advice: ['Planifiez des échéances pour les tâches sans date.'],
+          tasks: [{ title: 'Rédiger la recette', desc: 'Liste des cas à vérifier', category: 'tests' }, { title: 'Maquettes', category: 'conception' }],
+        });
+        return Promise.resolve(new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 }));
+      }
+      return globalThis.fetch(u, init);
+    },
+  });
   return {
-    url: `http://127.0.0.1:${address.port}`, key: KEY, db, stats, faults,
+    url: origin, key: KEY, db, stats, faults, model,
     expireTokens: () => { for (const t of tokens.values()) t.exp = 0; },
     revokeRefreshTokens: () => refreshes.clear(),
     async close() { server.closeAllConnections(); await new Promise((r) => server.close(r)); await db.close(); },

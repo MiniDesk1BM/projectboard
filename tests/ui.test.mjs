@@ -224,6 +224,32 @@ try {
   await A.until(`document.querySelector('.gantt')`, 'planning');
   await A.shot('8-planning');
 
+  /* --- Assistant IA : conseils, tâches proposées à cocher, erreur lisible --- */
+  await A.clickText('Tâches');
+  await A.until(`document.querySelector('#btn-ai')`, 'bouton Assistant');
+  await A.click('#btn-ai');
+  await A.until(`document.querySelector('${modal} .ai-task')`, 'suggestions affichées', 20000);
+  const aiText = await A.ev(`document.querySelector('${modal}').innerText`);
+  assert.match(aiText, /Planifiez des échéances/);
+  assert.match(aiText, /Rédiger la recette/);
+  assert.doesNotMatch(aiText, /Maquettes/, 'une tâche déjà présente n\'est pas reproposée');
+  const sentToModel = JSON.stringify(srv.model.seen.at(-1));
+  assert.match(sentToModel, /Refonte du site/);
+  assert.doesNotMatch(sentToModel, /assignees|pseudo|owner/, 'ni affectation ni identité dans la demande au modèle');
+  await A.shot('10-assistant');
+  await A.click('#btn-ai-create');
+  await A.until(`[...document.querySelectorAll('.kcard .title')].some((e) => e.textContent === 'Rédiger la recette')`, 'tâche proposée créée');
+  assert.equal(await A.ev(`document.querySelector('${modal}') === null`), true, 'fenêtre fermée');
+  srv.model.reply = 'désolé, je ne sais pas';
+  await A.click('#btn-ai');
+  await A.until(`document.querySelector('${modal} .error')`, 'erreur affichée', 20000);
+  assert.match(await A.ev(`document.querySelector('${modal} .error').textContent`), /inexploitable/);
+  assert.doesNotMatch(await A.ev(`document.querySelector('${modal}').innerText`), /test-model-key|désolé/, 'ni clé ni sortie brute côté client');
+  await A.clickText('Fermer');
+  srv.model.reply = null;
+  console.log('ok  assistant IA : conseils et tâches proposées, création des tâches cochées, erreur lisible sans fuite');
+
+
   /* --- Recherche, « Mes tâches », retard, export --- */
   await A.clickText('Tâches');
   await A.until(`document.querySelector('.fsearch')`, 'tableau chez A');

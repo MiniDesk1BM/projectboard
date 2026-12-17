@@ -84,12 +84,22 @@ create table if not exists public.messages (
 );
 create index if not exists messages_project_idx on public.messages (project_id, id);
 
+-- Appels à l'assistant IA : sert uniquement à plafonner l'usage (par personne, par projet, au total).
+create table if not exists public.ai_calls (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  project_id uuid not null references public.projects (id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create index if not exists ai_calls_time_idx on public.ai_calls (created_at);
+
 alter table public.profiles enable row level security;
 alter table public.projects enable row level security;
 alter table public.members enable row level security;
 alter table public.tasks enable row level security;
 alter table public.invites enable row level security;
 alter table public.messages enable row level security;
+alter table public.ai_calls enable row level security;
 
 revoke all on all tables in schema public from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
@@ -648,6 +658,35 @@ begin
       order by m.id desc limit 200) s), '[]'::jsonb);
 end $$;
 
+-- Assistant IA ------------------------------------------------------------------------------------------
+-- Appelée par l'Edge Function « ai-assist » avec le jeton de l'utilisateur : vérifie l'appartenance au projet,
+-- applique les plafonds, puis renvoie le SEUL contexte envoyé au modèle (pas de pseudo, pas d'identifiant, textes tronqués).
+create or replace function public.ai_context(p_project uuid)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare u uuid := public._me(); p public.projects;
+begin
+  p := public._lock_project(p_project, u);   -- verrou de ligne : deux appels simultanés ne contournent pas les plafonds
+  delete from public.ai_calls where created_at < now() - interval '2 days';
+  if (select count(*) from public.ai_calls where created_at > now() - interval '1 day') >= 500 then
+    raise exception 'Assistant très sollicité, réessayez demain' using errcode = 'P0001';
+  end if;
+  if (select count(*) from public.ai_calls where project_id = p_project and created_at > now() - interval '1 day') >= 30 then
+    raise exception 'Limite quotidienne du projet atteinte' using errcode = 'P0001';
+  end if;
+  if (select count(*) from public.ai_calls where user_id = u and created_at > now() - interval '1 hour') >= 10 then
+    raise exception 'Trop de demandes, réessayez plus tard' using errcode = 'P0001';
+  end if;
+  insert into public.ai_calls (user_id, project_id) values (u, p_project);
+  return jsonb_build_object(
+    'today', to_char(current_date, 'YYYY-MM-DD'),
+    'project', p.data,
+    'tasks', coalesce((
+      select jsonb_agg(jsonb_build_object('title', x.data ->> 'title', 'desc', left(x.data ->> 'desc', 300),
+                                          'category', x.data ->> 'category', 'status', x.data ->> 'status',
+                                          'start', x.data ->> 'start', 'due', x.data ->> 'due') order by x.created_at, x.id)
+      from (select id, data, created_at from public.tasks where project_id = p_project order by created_at, id limit 100) x), '[]'::jsonb));
+end $$;
+
 -- ---------------------------------------------------------------------------------------------
 -- Droits d'exécution : uniquement les fonctions d'API, uniquement pour « authenticated »
 -- ---------------------------------------------------------------------------------------------
@@ -670,5 +709,6 @@ grant execute on function
   public.update_task(uuid, int, jsonb, boolean),
   public.delete_task(uuid, int, boolean),
   public.post_message(uuid, text, text),
-  public.chat_poll(uuid, bigint)
+  public.chat_poll(uuid, bigint),
+  public.ai_context(uuid)
 to authenticated;

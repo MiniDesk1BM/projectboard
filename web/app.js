@@ -400,6 +400,48 @@ function renderProject() {
 /* Tâches */
 let drag = null;
 
+/* Assistant IA : conseils sur la progression + tâches proposées (l'utilisateur coche celles qu'il veut créer). */
+function openAssistant(p) {
+  const body = h('div', { class: 'ai-body' }, h('p', { class: 'hint' }, 'Analyse du projet…'));
+  const actions = h('div', { class: 'modal-actions' });
+  const close = h('button', { class: 'btn btn-ghost', type: 'button', onclick: closeModal }, 'Fermer');
+  openModal([
+    h('h2', {}, 'Assistant du projet'),
+    h('p', { class: 'hint' }, 'Les suggestions sont générées par une IA à partir de la définition et des tâches du projet (sans pseudos). Relisez-les avant de créer des tâches.'),
+    body, actions,
+  ]);
+  actions.append(close);
+
+  const show = (r) => {
+    const picks = [];
+    const kids = [];
+    if (r.advice.length) kids.push(h('h3', {}, 'Conseils'), h('ul', { class: 'ai-advice' }, r.advice.map((a) => h('li', {}, a))));
+    if (r.tasks.length) {
+      kids.push(h('h3', {}, 'Tâches proposées'), h('div', { class: 'ai-tasks' }, r.tasks.map((t) => {
+        const box = h('input', { type: 'checkbox', checked: true, 'aria-label': t.title });
+        picks.push([box, t]);
+        return h('label', { class: 'ai-task' }, box,
+          h('span', {}, h('span', { class: 'chip cat-' + t.category }, CATEGORIES[t.category]), ' ', h('strong', {}, t.title),
+            t.desc ? h('span', { class: 'hint' }, t.desc) : null));
+      })));
+      actions.replaceChildren(close, h('button', {
+        class: 'btn btn-primary', type: 'button', id: 'btn-ai-create',
+        onclick: () => {
+          const chosen = picks.filter(([box]) => box.checked).map(([, t]) => t);
+          for (const t of chosen) store.createTask(p.id, { title: t.title, desc: t.desc, category: t.category, status: 'todo', start: '', due: '', assignees: [] });
+          closeModal();
+          toast(chosen.length ? `${chosen.length} tâche(s) créée(s).` : 'Aucune tâche créée.');
+        },
+      }, 'Créer les tâches cochées'));
+    }
+    body.replaceChildren(...kids);
+  };
+
+  store.askAssistant(p.id).then(show, (e) => {
+    body.replaceChildren(h('div', { class: 'error', role: 'alert' }, e && e.message ? e.message : 'Assistant indisponible'));
+  });
+}
+
 /* Export JSON : sauvegarde lisible du projet (définition, équipe, tâches). */
 function exportProject(p) {
   const name = (id) => userOf(id).pseudo;
@@ -463,7 +505,8 @@ function renderBoard(p) {
       onclick: () => { S.mine = !S.mine; render(true); },
     }, 'Mes tâches'),
     search,
-    h('button', { class: 'btn btn-ghost btn-sm fright', type: 'button', onclick: () => exportProject(p) }, 'Exporter'),
+    h('button', { class: 'btn btn-ghost btn-sm fright', type: 'button', id: 'btn-ai', onclick: () => openAssistant(p) }, '✨ Assistant'),
+    h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => exportProject(p) }, 'Exporter'),
     h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openTask(p, null, 'todo') }, '+ Nouvelle tâche'));
   drawColumns();
   return h('div', {}, progressBlock(p), filters, board);

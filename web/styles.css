@@ -204,6 +204,12 @@ main { flex: 1; overflow: auto; padding: 20px 20px 70px; }
 .modal h2 { margin: 0 0 4px; font-size: 18px; }
 .modal-actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 18px; }
 .modal-actions .spacer { margin-right: auto; }
+.ai-body h3 { font-size: 13px; margin: 14px 0 6px; }
+.ai-advice { margin: 0; padding-left: 18px; }
+.ai-advice li { margin-bottom: 4px; }
+.ai-task { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; font-size: 14px; color: var(--text); margin: 6px 0; }
+.ai-task input { width: auto; margin-top: 3px; }
+.ai-task .hint { display: block; }
 .steps { display: flex; gap: 6px; margin: 10px 0 4px; }
 .step { flex: 1; padding: 6px 8px; font-size: 12px; font-weight: 600; border-bottom: 3px solid var(--border); color: var(--muted); }
 .step.active { border-color: var(--accent); color: var(--text); }

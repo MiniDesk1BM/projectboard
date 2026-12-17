@@ -101,5 +101,15 @@ export function createApi({ url, key, storage = null, fetchImpl, timeoutMs = 150
     throw new ApiError('rejected', 'Opération refusée');
   }
 
-  return { rpc, ensureSession, userId: () => (session ? session.user_id : null), hasSession: () => Boolean(session) };
+  // Edge Function (ex. assistant IA) : même jeton que les appels /rpc. Pas de relance automatique (l'appel est lent et facturé).
+  async function fn(name, args = {}, retried = false) {
+    const s = await ensureSession(retried);
+    const { res, json } = await http(`/functions/v1/${name}`, args, s.access_token);
+    if (res.ok && json) return json;
+    if (res.status === 401 && !retried) return fn(name, args, true);
+    if (res.status === 404) throw new ApiError('config', 'Assistant non déployé : voir le README (Edge Function ai-assist).');
+    throw new ApiError('rejected', json && typeof json.error === 'string' ? json.error : 'Assistant indisponible');
+  }
+
+  return { rpc, fn, ensureSession, userId: () => (session ? session.user_id : null), hasSession: () => Boolean(session) };
 }
