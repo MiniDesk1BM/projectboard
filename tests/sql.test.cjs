@@ -35,7 +35,7 @@ const uuid = () => crypto.randomUUID();
     delete_project: ['uuid'], set_member_role: ['uuid', 'uuid', 'text'], remove_member: ['uuid', 'uuid'], leave_project: ['uuid'],
     create_invite: ['uuid', 'text', 'int'], list_invites: ['uuid'], revoke_invite: ['uuid'], redeem_invite: ['text'],
     create_task: ['uuid', 'uuid', 'jsonb'], update_task: ['uuid', 'int', 'jsonb', 'boolean'], delete_task: ['uuid', 'int', 'boolean'],
-    post_message: ['uuid', 'text', 'text'], chat_poll: ['uuid', 'bigint'], ai_context: ['uuid'],
+    post_message: ['uuid', 'text', 'text'], chat_poll: ['uuid', 'bigint'],
   };
 
   /** Appelle une fonction d'API en tant qu'utilisateur « uid » (rôle authenticated, comme le navigateur). */
@@ -74,7 +74,7 @@ const uuid = () => crypto.randomUUID();
   console.log('ok  pseudos animaliers uniques, profil créé à la première synchronisation, anonyme refusé :', sa.me.icon, sa.me.pseudo);
 
   // --- Pas d'accès direct aux tables -----------------------------------------------------------------------------
-  for (const t of ['profiles', 'projects', 'members', 'tasks', 'invites', 'messages', 'ai_calls']) {
+  for (const t of ['profiles', 'projects', 'members', 'tasks', 'invites', 'messages']) {
     await fails(raw(A, `select * from public.${t}`), /permission denied/);
   }
   await fails(raw(A, `insert into public.tasks (id, project_id, data) values ('${uuid()}', '${uuid()}', '{}')`), /permission denied/);
@@ -248,28 +248,18 @@ const uuid = () => crypto.randomUUID();
   await fails(call(A, 'post_message', pid, 'trop', null), /Trop de messages/);
   console.log('ok  discussion : réservée aux membres, GIF Giphy HTTPS seulement, longueur, limite de débit');
 
-  // --- Assistant IA : contexte minimal, membres seulement, plafonds ---------------------------------------------
-  const cx = await call(A, 'ai_context', pid);
-  assert.equal(cx.project.name, 'Refonte');
-  assert.ok(cx.tasks.length >= 1 && cx.tasks.every((t) => Object.keys(t).sort().join() === 'category,desc,due,start,status,title'), 'seuls des champs utiles sont transmis');
-  const leak = JSON.stringify(cx);
-  assert.ok(!leak.includes(A) && !leak.includes(B) && !leak.includes(sa.me.pseudo), 'ni identifiant ni pseudo dans le contexte');
-  await fails(call(D, 'ai_context', pid), /Projet introuvable/);
-  await fails(call(A, 'ai_context', uuid()), /Projet introuvable/);
-  for (let i = 0; i < 8; i++) await call(A, 'ai_context', pid);   // 1 + 8 = 9 appels, puis 10e accepté
-  await call(A, 'ai_context', pid);
-  await fails(call(A, 'ai_context', pid), /Trop de demandes/);
-  await call(B, 'ai_context', pid);                                // le plafond est par personne
-  await db.query(`update public.ai_calls set created_at = now() - interval '2 hours'`);   // sort du plafond horaire, reste dans le plafond du jour
-  await call(A, 'ai_context', pid);                                                        // la personne est de nouveau libre
-  await db.query(`insert into public.ai_calls (user_id, project_id, created_at)
-                  select $1, $2, now() - interval '3 hours' from generate_series(1, 30 - (select count(*)::int from public.ai_calls where project_id = $2))`, [B, pid]);
-  await fails(call(B, 'ai_context', pid), /Limite quotidienne du projet/);
-  console.log('ok  assistant IA : contexte minimal, membres seulement, plafonds par personne et par projet');
+  // --- Migration : l'ancien assistant (envoi à un modèle externe) est retiré d'une base existante -------------------
+  const present = async () => (await db.query(`select
+    to_regclass('public.ai_calls') is not null as t, exists (select 1 from pg_proc where proname = 'ai_context') as f`)).rows[0];
+  await db.exec(`create table public.ai_calls (id int); create function public.ai_context(p uuid) returns jsonb language sql as $$ select '{}'::jsonb $$;`);
+  assert.deepEqual(await present(), { t: true, f: true });
+  await db.exec(schema);
+  assert.deepEqual(await present(), { t: false, f: false }, 'rejouer le schéma supprime ai_calls et ai_context');
+  console.log('ok  migration : anciens objets de l\'assistant externe supprimés au rejeu du schéma');
 
   // --- Suppression ----------------------------------------------------------------------------------------------
   await call(A, 'delete_project', pid);
-  for (const t of ['tasks', 'messages', 'invites', 'ai_calls']) {
+  for (const t of ['tasks', 'messages', 'invites']) {
     assert.equal((await db.query(`select count(*)::int n from public.${t} where project_id = $1`, [pid])).rows[0].n, 0, t);
   }
   console.log('ok  suppression en cascade (tâches, discussion, invitations)');

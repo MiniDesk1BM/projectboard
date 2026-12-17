@@ -25,21 +25,13 @@ Alternative sans variables : renseignez directement [`web/config.js`](web/config
 
 Pour essayer en local : servez le dossier `web/` avec un serveur statique sur `127.0.0.1` (la balise CSP de `web/index.html` n'autorise que `*.supabase.co`).
 
-### Assistant IA (optionnel)
+### Assistant du projet
 
-Le bouton **✨ Assistant** de l'onglet Tâches donne des conseils sur la progression et propose des tâches selon le but et les objectifs du projet ; l'utilisateur coche celles à créer. Sans déploiement de la fonction ci-dessous, le reste du site fonctionne et le bouton affiche « Assistant non déployé ».
+Le bouton **Assistant** de l'onglet Tâches donne des conseils sur la progression (retards, tâches « en cours » trop nombreuses, échéances ou responsables manquants, phase de tests oubliée, date de fin dépassée…) et propose des tâches à partir des objectifs du projet et des catégories encore vides ; l'utilisateur coche celles à créer.
 
-La clé du modèle ne doit **jamais** figurer dans le site : elle vit dans une Edge Function Supabase.
+**Rien n'est envoyé nulle part** : ce sont des règles simples calculées dans le navigateur ([`web/assistant.js`](web/assistant.js)), sans modèle d'IA, sans clé, sans appel réseau, sans configuration. Les suggestions sont donc génériques : l'assistant ne « comprend » pas le sujet du projet. Un test vérifie que le module ne contient aucun accès réseau et que l'interface n'émet aucune requête pendant l'analyse.
 
-1. Choisissez un fournisseur dont l'API est compatible « chat completions » (watsonx.ai, OpenAI, Mistral, un serveur interne…). Il faut une URL **HTTPS**, une clé et un nom de modèle.
-2. Installez la [CLI Supabase](https://supabase.com/docs/guides/cli), puis : `supabase login` et `supabase link --project-ref <réf-du-projet>`.
-3. Enregistrez les secrets (ils ne sont stockés que chez Supabase) :
-   ```
-   supabase secrets set AI_API_URL=https://… AI_API_KEY=… AI_MODEL=… ALLOWED_ORIGIN=https://<utilisateur>.github.io
-   ```
-4. Rejouez [`supabase/schema.sql`](supabase/schema.sql) (ajoute la table `ai_calls` et la fonction `ai_context`), puis déployez : `supabase functions deploy ai-assist`.
-
-Garde-fous : seuls les membres du projet peuvent appeler la fonction (contrôle fait par la base avec l'identité de l'appelant) ; plafonds de 10 demandes par heure et par personne, 30 par jour et par projet, 500 par jour au total ; le modèle ne reçoit que la définition du projet et les titres, descriptions (tronquées), catégories, statuts et dates des tâches, **sans pseudo ni identifiant** ; sa réponse est filtrée (catégories connues, textes courts, doublons écartés) et affichée comme du texte, jamais comme du HTML. Les textes du projet sont envoyés au fournisseur choisi : ne l'activez que si cela est acceptable pour vos données.
+Si une ancienne version du schéma a créé la table `ai_calls` et la fonction `ai_context` (envoi du contenu des projets à un modèle externe), rejouer [`supabase/schema.sql`](supabase/schema.sql) les supprime. Si la fonction Edge `ai-assist` a été déployée, supprimez-la aussi, ainsi que ses secrets : `supabase functions delete ai-assist` et `supabase secrets unset AI_API_KEY AI_API_URL AI_MODEL ALLOWED_ORIGIN`.
 
 ## Sécurité
 
@@ -63,7 +55,7 @@ npm ci
 npm test
 ```
 
-`npm test` enchaîne : vérification de syntaxe, tests du schéma SQL sur un vrai Postgres (PGlite), tests de l'Edge Function de l'assistant (réseau simulé, aucune clé), tests du client contre un Supabase local (conflits, hors-ligne, pannes, usage unique) et test d'interface dans Edge/Chrome headless (deux navigateurs isolés). Voir [`AGENTS.md`](AGENTS.md) pour l'architecture détaillée.
+`npm test` enchaîne : vérification de syntaxe, tests du schéma SQL sur un vrai Postgres (PGlite), tests de l'assistant local (règles, aucun accès réseau), tests du client contre un Supabase local (conflits, hors-ligne, pannes, usage unique) et test d'interface dans Edge/Chrome headless (deux navigateurs isolés). Voir [`AGENTS.md`](AGENTS.md) pour l'architecture détaillée.
 
 ## Licence
 

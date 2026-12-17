@@ -2,6 +2,7 @@
 import { CONFIG } from './config.js';
 import { createApi } from './api.js';
 import { createStore } from './store.js';
+import { analyze } from './assistant.js';
 
 const MAX_MEMBERS = 10;
 const COLORS = ['#0c66e4', '#1f845a', '#c9372c', '#7c5cd8', '#e2740b', '#00828b', '#a54800', '#ae4787', '#5e6c84', '#4c6b1f'];
@@ -400,46 +401,38 @@ function renderProject() {
 /* Tâches */
 let drag = null;
 
-/* Assistant IA : conseils sur la progression + tâches proposées (l'utilisateur coche celles qu'il veut créer). */
+/* Assistant : conseils sur la progression + tâches proposées (l'utilisateur coche celles qu'il veut créer).
+   Calcul 100 % local (assistant.js) : aucune donnée du projet n'est envoyée où que ce soit. */
 function openAssistant(p) {
-  const body = h('div', { class: 'ai-body' }, h('p', { class: 'hint' }, 'Analyse du projet…'));
-  const actions = h('div', { class: 'modal-actions' });
-  const close = h('button', { class: 'btn btn-ghost', type: 'button', onclick: closeModal }, 'Fermer');
+  const r = analyze(p, todayStr());
+  const picks = [];
+  const kids = [];
+  if (r.advice.length) kids.push(h('h3', {}, 'Conseils'), h('ul', { class: 'ai-advice' }, r.advice.map((a) => h('li', {}, a))));
+  else kids.push(h('p', { class: 'hint' }, 'Rien à signaler : le projet semble bien suivi.'));
+  const actions = h('div', { class: 'modal-actions' }, h('button', { class: 'btn btn-ghost', type: 'button', onclick: closeModal }, 'Fermer'));
+  if (r.tasks.length) {
+    kids.push(h('h3', {}, 'Tâches proposées'), h('div', { class: 'ai-tasks' }, r.tasks.map((t) => {
+      const box = h('input', { type: 'checkbox', checked: true, 'aria-label': t.title });
+      picks.push([box, t]);
+      return h('label', { class: 'ai-task' }, box,
+        h('span', {}, h('span', { class: 'chip cat-' + t.category }, CATEGORIES[t.category]), ' ', h('strong', {}, t.title),
+          t.desc ? h('span', { class: 'hint' }, t.desc) : null));
+    })));
+    actions.append(h('button', {
+      class: 'btn btn-primary', type: 'button', id: 'btn-ai-create',
+      onclick: () => {
+        const chosen = picks.filter(([box]) => box.checked).map(([, t]) => t);
+        for (const t of chosen) store.createTask(p.id, { title: t.title, desc: t.desc, category: t.category, status: 'todo', start: '', due: '', assignees: [] });
+        closeModal();
+        toast(chosen.length ? `${chosen.length} tâche(s) créée(s).` : 'Aucune tâche créée.');
+      },
+    }, 'Créer les tâches cochées'));
+  }
   openModal([
     h('h2', {}, 'Assistant du projet'),
-    h('p', { class: 'hint' }, 'Les suggestions sont générées par une IA à partir de la définition et des tâches du projet (sans pseudos). Relisez-les avant de créer des tâches.'),
-    body, actions,
+    h('p', { class: 'hint' }, 'Analyse faite dans votre navigateur : aucune donnée du projet n\'est envoyée. Ce sont des règles simples, pas une IA : relisez les suggestions avant de créer des tâches.'),
+    h('div', { class: 'ai-body' }, kids), actions,
   ]);
-  actions.append(close);
-
-  const show = (r) => {
-    const picks = [];
-    const kids = [];
-    if (r.advice.length) kids.push(h('h3', {}, 'Conseils'), h('ul', { class: 'ai-advice' }, r.advice.map((a) => h('li', {}, a))));
-    if (r.tasks.length) {
-      kids.push(h('h3', {}, 'Tâches proposées'), h('div', { class: 'ai-tasks' }, r.tasks.map((t) => {
-        const box = h('input', { type: 'checkbox', checked: true, 'aria-label': t.title });
-        picks.push([box, t]);
-        return h('label', { class: 'ai-task' }, box,
-          h('span', {}, h('span', { class: 'chip cat-' + t.category }, CATEGORIES[t.category]), ' ', h('strong', {}, t.title),
-            t.desc ? h('span', { class: 'hint' }, t.desc) : null));
-      })));
-      actions.replaceChildren(close, h('button', {
-        class: 'btn btn-primary', type: 'button', id: 'btn-ai-create',
-        onclick: () => {
-          const chosen = picks.filter(([box]) => box.checked).map(([, t]) => t);
-          for (const t of chosen) store.createTask(p.id, { title: t.title, desc: t.desc, category: t.category, status: 'todo', start: '', due: '', assignees: [] });
-          closeModal();
-          toast(chosen.length ? `${chosen.length} tâche(s) créée(s).` : 'Aucune tâche créée.');
-        },
-      }, 'Créer les tâches cochées'));
-    }
-    body.replaceChildren(...kids);
-  };
-
-  store.askAssistant(p.id).then(show, (e) => {
-    body.replaceChildren(h('div', { class: 'error', role: 'alert' }, e && e.message ? e.message : 'Assistant indisponible'));
-  });
 }
 
 /* Export JSON : sauvegarde lisible du projet (définition, équipe, tâches). */
@@ -505,7 +498,7 @@ function renderBoard(p) {
       onclick: () => { S.mine = !S.mine; render(true); },
     }, 'Mes tâches'),
     search,
-    h('button', { class: 'btn btn-ghost btn-sm fright', type: 'button', id: 'btn-ai', onclick: () => openAssistant(p) }, '✨ Assistant'),
+    h('button', { class: 'btn btn-ghost btn-sm fright', type: 'button', id: 'btn-ai', onclick: () => openAssistant(p) }, 'Assistant'),
     h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => exportProject(p) }, 'Exporter'),
     h('button', { class: 'btn btn-primary btn-sm', type: 'button', onclick: () => openTask(p, null, 'todo') }, '+ Nouvelle tâche'));
   drawColumns();

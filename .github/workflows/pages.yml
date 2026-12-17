@@ -25,7 +25,7 @@ jobs:
       # Tests du schéma SQL (vrai Postgres via PGlite) et du client. Le test d'interface exige un navigateur : il est lancé en local.
       - run: npm run check
       - run: node tests/sql.test.cjs
-      - run: node tests/ai.test.mjs
+      - run: node tests/assistant.test.mjs
       - run: node tests/store.test.mjs
       - run: npm audit --audit-level=high
 

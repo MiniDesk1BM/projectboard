@@ -6,8 +6,8 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "check": "node --check web/app.js && node --check web/store.js && node --check web/api.js && node --check web/config.js && node --check supabase/functions/ai-assist/handler.mjs && node --check supabase/functions/ai-assist/logic.mjs",
-    "test": "npm run check && node tests/sql.test.cjs && node tests/ai.test.mjs && node tests/store.test.mjs && node tests/ui.test.mjs"
+    "check": "node --check web/app.js && node --check web/store.js && node --check web/api.js && node --check web/config.js && node --check web/assistant.js",
+    "test": "npm run check && node tests/sql.test.cjs && node tests/assistant.test.mjs && node tests/store.test.mjs && node tests/ui.test.mjs"
   },
   "engines": {
     "node": ">=22"
