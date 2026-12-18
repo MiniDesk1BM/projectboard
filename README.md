@@ -4,6 +4,45 @@ Dashboard collaboratif de gestion de projets, façon Trello : définition du pro
 
 Site statique hébergé sur **GitHub Pages**, données dans **Supabase** (offre gratuite). Aucun serveur à gérer.
 
+## Aperçu
+
+Les captures montrent un projet fictif, « Lancement de l'application mobile », mené par deux personnes.
+
+![Tableau des tâches : trois colonnes, progression par catégorie, tâche bloquée et tâche en retard signalées](docs/screenshots/03-tableau.png)
+
+**Tableau.** Les tâches passent de « À faire » à « En cours » puis « Fait ». La progression se calcule toute seule, globalement et par catégorie. Les tâches en retard et les tâches bloquées se repèrent d'un coup d'œil.
+
+![Planning de type Gantt avec les tâches par catégorie, la date du jour en rouge et les tâches non planifiées](docs/screenshots/04-planning.png)
+
+**Planning.** Un diagramme de Gantt se construit à partir des dates de début et d'échéance. La ligne rouge marque le jour, et les tâches sans date sont listées à part.
+
+![Fenêtre d'une tâche bloquée avec le fil de commentaires et le bandeau de blocage](docs/screenshots/05-commentaires-blocage.png)
+
+**Commentaires et blocages.** Chaque tâche a son fil de commentaires. Un commentaire peut signaler un blocage et son motif : la carte devient « Bloquée » chez tout le monde jusqu'au déblocage.
+
+| Création guidée | Invitation par lien | Modifications simultanées |
+|---|---|---|
+| ![Assistant de création de projet](docs/screenshots/01-creation-projet.png) | ![Onglet Équipe avec un lien d'invitation à usage unique](docs/screenshots/02-equipe-invitation.png) | ![Choix entre deux valeurs en conflit](docs/screenshots/07-conflit.png) |
+
+| Assistant local | Mobile (375 px) |
+|---|---|
+| ![Conseils et tâches proposées, calculés dans le navigateur](docs/screenshots/06-assistant.png) | ![Tableau sur un écran de téléphone](docs/screenshots/08-mobile.png) |
+
+Ces images sont produites par `npm run screenshots` (voir [Développement](#développement)).
+
+## Cas d'usage
+
+ProjectBoard convient aux petites équipes qui veulent suivre un projet sans créer de comptes ni gérer de serveur.
+
+- **Lancer un produit à deux ou trois personnes.** Le propriétaire définit les objectifs, le périmètre et les critères de réussite, puis découpe le travail en tâches. Le planning montre ce qui est en retard, et la progression par catégorie (Conception, Développement, Tests) indique où en est l'équipe.
+- **Mener un projet associatif ou bénévole.** Il n'y a ni compte ni mot de passe : chaque personne reçoit un lien d'invitation à usage unique, l'ouvre et participe. Le lien meurt dès qu'il est utilisé, et le propriétaire peut le révoquer avant.
+- **Travailler en classe ou en groupe de projet.** Chaque membre prend ses tâches, filtre « Mes tâches » et signale un blocage avec son motif. L'enseignant ou le responsable voit tout de suite quelles tâches sont bloquées et pourquoi. Le bouton « Exporter » donne une sauvegarde JSON du projet à rendre.
+- **Organiser un événement ou un déménagement.** Les listes de choses à faire se répartissent entre les membres, avec des échéances. La discussion intégrée et les commentaires évitent les échanges dispersés dans plusieurs messageries.
+- **Suivre un chantier en déplacement.** L'interface est utilisable sur téléphone et au clavier. Hors connexion, les modifications sont gardées dans le navigateur et envoyées au retour du réseau, sans doublon.
+- **Préparer un projet avec un point de départ.** L'assistant analyse le projet dans le navigateur et propose des tâches à partir des objectifs et des catégories encore vides. Aucune donnée du projet ne quitte l'appareil.
+
+**Quand ne pas l'utiliser.** Au-delà de 10 collaborateurs, il faut un autre outil. Il n'y a pas de récupération de compte : l'identité est liée à l'appareil, donc exportez régulièrement. La mise à jour des écrans se fait toutes les 4 secondes, pas en temps réel (voir [Limites à connaître](#limites-à-connaître)).
+
 ## Fonctionnement
 
 - **Équipe par liens d'invitation à usage unique.** Le propriétaire génère un lien (rôle et durée de validité au choix), l'envoie à une personne ; dès qu'elle l'utilise, le lien est mort. Les liens en attente sont listés et révocables. L'équipe est plafonnée à 10 (invitations en attente comprises).
@@ -55,6 +94,8 @@ Si une ancienne version du schéma a créé la table `ai_calls` et la fonction `
 npm ci
 npm test
 ```
+
+`npm run screenshots` régénère les images de [`docs/screenshots/`](docs/screenshots/) : il monte un projet fictif dans Edge ou Chrome headless contre le Supabase local, sans service externe ni donnée réelle. À relancer quand l'interface change.
 
 `npm test` enchaîne : vérification de syntaxe, tests du schéma SQL sur un vrai Postgres (PGlite), tests de l'assistant local (règles, aucun accès réseau), tests du client contre un Supabase local (conflits, hors-ligne, pannes, usage unique) et test d'interface dans Edge/Chrome headless (deux navigateurs isolés). Voir [`AGENTS.md`](AGENTS.md) pour l'architecture détaillée.
 

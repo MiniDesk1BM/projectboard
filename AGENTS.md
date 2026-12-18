@@ -6,6 +6,7 @@ This file provides guidance to agents when working with code in this repository.
 - `npm test` : `npm run check` (`node --check`), puis `tests/sql.test.cjs`, `tests/assistant.test.mjs`, `tests/store.test.mjs`, `tests/ui.test.mjs`. Pas de linter ni de build.
 - `tests/ui.test.mjs` pilote Edge/Chrome headless via CDP (chemin cherché automatiquement, sinon variable `EDGE_PATH` ; sans navigateur, le test est ignoré). Captures dans `.bob/tmp/ui/` (ignoré par Git).
 - Aucun serveur à lancer : le site est statique (`web/`). Les tests démarrent un Supabase local sur un port libre en `127.0.0.1`.
+- `npm run screenshots` (`tests/screenshots.mjs`) régénère `docs/screenshots/` pour le README : projet fictif, Supabase local, aucune donnée réelle. Hors `npm test`. À relancer quand l'interface change.
 - `package.json` est en `"type": "module"` : le test SQL est donc en `.cjs`.
 
 ## Architecture

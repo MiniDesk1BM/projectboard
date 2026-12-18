@@ -7,7 +7,8 @@
   "type": "module",
   "scripts": {
     "check": "node --check web/app.js && node --check web/store.js && node --check web/api.js && node --check web/config.js && node --check web/assistant.js",
-    "test": "npm run check && node tests/sql.test.cjs && node tests/assistant.test.mjs && node tests/store.test.mjs && node tests/ui.test.mjs"
+    "test": "npm run check && node tests/sql.test.cjs && node tests/assistant.test.mjs && node tests/store.test.mjs && node tests/ui.test.mjs",
+    "screenshots": "node tests/screenshots.mjs"
   },
   "engines": {
     "node": ">=22"
